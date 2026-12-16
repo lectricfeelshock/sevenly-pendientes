@@ -107,6 +107,22 @@ Falta definir (cuando se programe):
   estado — vale la pena confirmar que no se sienta pesado antes de
   construirlo.
 
+### 38. Comunidad: ¿limitar quién puede acceder a la sección?
+Salió la duda de si el acceso a Comunidad debía estar limitado (por
+cuenta o por rol) en vez de abierto a todos — no encontramos registro
+de que ya se hubiera decidido algo al respecto, así que queda abierto
+para decidirlo.
+
+Falta definir (cuando se programe):
+- ¿Se limita por cuenta (solo ciertas cuentas la ven), por rol
+  (ej. solo jefatura o solo creativos), o se deja abierta a todos
+  como está ahora?
+- Si se limita, ¿el resto del equipo deja de ver el nav de Comunidad
+  por completo, o lo ve pero sin poder entrar?
+- ¿Aplica también a los widgets que se agregan al Perfil desde
+  Comunidad (#17), o esos siguen siendo visibles aunque Comunidad se
+  limite?
+
 ## Historial (aplicadas)
 
 ### [x] 36. "Descargar Pendientes" (#27): resaltar más el deadline y el estado en cada tarjeta
