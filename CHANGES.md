@@ -83,22 +83,6 @@ puesto, para ver de un vistazo qué semana está más saturada — pintando
 los días según qué tan cerca está la fecha (se puede reusar la lógica
 que ya existe en `dueLegend()`).
 
-### 36. "Descargar Pendientes" (#27): resaltar más el deadline y el estado en cada tarjeta
-En el PDF de "Descargar Pendientes" (`downloadTasksPdf` en
-`lib/logPdf.js`), cada tarjeta hoy mete categoría, urgencia, estado,
-deadline y cuenta en una sola línea gris chiquita (`meta`), sin
-distinguir nada. Se pide que el **deadline** y el **estado** tengan más
-peso visual que el resto (categoría/cuenta pueden seguir igual de
-discretos):
-
-- El deadline se muestra como **"Deadline: "** + la fecha (no "vence
-  ...", que es como dice hoy), en negritas y con color según qué tan
-  cerca está (mismo criterio de urgencia por cercanía ya usado en otras
-  partes de la app — rojo si ya venció, ámbar si es pronto, normal si
-  falta tiempo).
-- El estado se muestra aparte, como una pequeña etiqueta/chip con
-  color (no texto plano dentro de la misma línea gris).
-
 ### 37. Tabulador: medir en automático cuánto tarda cada quien en avanzar y entregar un pendiente
 Para poder defender tiempos de entrega razonables con datos reales —
 no "a ojo" — en vez de ceder a que todo salga ya mismo: medir cuánto
@@ -124,6 +108,27 @@ Falta definir (cuando se programe):
   construirlo.
 
 ## Historial (aplicadas)
+
+### [x] 36. "Descargar Pendientes" (#27): resaltar más el deadline y el estado en cada tarjeta
+_Aplicada 2026-12-16._
+
+En el PDF de "Descargar Pendientes" (`downloadTasksPdf` en
+`lib/logPdf.js`), cada tarjeta metía categoría, urgencia, estado,
+deadline y cuenta en una sola línea gris chiquita (`meta`), sin
+distinguir nada. Ahora el **deadline** y el **estado** tienen más peso
+visual que el resto (categoría/urgencia/cuenta se quedan en su línea
+discreta de siempre):
+
+- El deadline se muestra como **"Deadline: "** + la fecha, en negritas
+  y coloreado según qué tan cerca está (rojo si ya venció, ámbar si es
+  en los próximos 2 días, normal si falta más tiempo — un pendiente ya
+  finalizado no resalta).
+- El estado se muestra aparte, como una etiqueta/chip coloreada a la
+  derecha de la tarjeta (no texto plano dentro de la línea gris).
+
+De paso, el botón "Descargar mi lista de entregados" en Perfil (Mi
+actividad) ya solo mandaba los últimos 7 días al PDF — ahora manda el
+historial completo, igual que ya pasaba con "finalizados".
 
 ### [x] 26. El título de arriba muestra la cuenta seleccionada + "Dashboard" en el menú + ícono al crear Pendiente
 _Aplicada 2026-11-07._

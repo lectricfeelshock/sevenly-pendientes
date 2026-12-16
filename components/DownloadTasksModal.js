@@ -52,7 +52,6 @@ export default function DownloadTasksModal({
   const isRequesterOf = (t) => t.requested_by_id === effectiveId || t.responsible_id === effectiveId || (t.co_requester_ids || []).includes(effectiveId);
   const isAssignedTo = (t) => t.assigned_to_id === effectiveId || (t.task_type === "colaborativo" && (t.team_member_ids || []).includes(effectiveId)) || subtasks.some((s) => s.task_id === t.id && s.assigned_to_id === effectiveId);
   const isProgramado = (t) => !!t.request_date && t.request_date > new Date().toISOString().slice(0, 10);
-  const fmtDate = (d) => d ? new Date(d + "T00:00:00").toLocaleDateString("es-MX", { day: "2-digit", month: "short" }) : null;
 
   const download = async () => {
     setBusy(true);
@@ -70,8 +69,7 @@ export default function DownloadTasksModal({
     const rows = filtered.map((t) => {
       const taskAcctIds = t.account_ids?.length ? t.account_ids : (t.account_id ? [t.account_id] : []);
       const accountName = taskAcctIds.map((id) => accounts.find((a) => a.id === id)?.name).filter(Boolean).join(" + ");
-      const metaParts = [t.category, t.urgency, t.status, t.deadline ? `vence ${fmtDate(t.deadline)}` : null, accountName].filter(Boolean);
-      return { title: t.title, meta: metaParts.join(" · ") };
+      return { title: t.title, category: t.category, urgency: t.urgency, status: t.status, deadline: t.deadline, account: accountName };
     });
     await downloadTasksPdf({
       name: viewerName, rows,
