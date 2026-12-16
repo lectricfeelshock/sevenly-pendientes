@@ -1,10 +1,10 @@
 "use client";
 import { useRouter } from "next/navigation";
-import { ClipboardList, BookOpen, Users, User, ChevronRight, HelpCircle } from "lucide-react";
+import { ClipboardList, BookOpen, Sparkles, Users, User, ChevronRight, HelpCircle } from "lucide-react";
 import { C, R, SH } from "@/lib/theme";
 
 // Navegación compartida: barra inferior en móvil, barra lateral en escritorio
-// (md+). `active` es una de "pendientes" | "biblioteca" | "equipo" | "perfil".
+// (md+). `active` es una de "pendientes" | "biblioteca" | "comunidad" | "equipo" | "perfil".
 // `profile` es opcional — si se pasa {name, email}, se usa para la tarjeta de
 // identidad del sidebar de escritorio. `onEquipo`, si se pasa (solo lo hace
 // el propio dashboard), abre el panel de Equipo ahí mismo en vez de navegar
@@ -15,6 +15,8 @@ export default function BottomNav({ active, profile, onEquipo }) {
   const items = [
     { key: "pendientes", label: "Dashboard", icon: ClipboardList, href: "/dashboard" },
     { key: "biblioteca", label: "Biblioteca", icon: BookOpen, href: "/biblioteca" },
+    // CHANGES.md #38: abierta a todos por ahora, sin restringir por rol/cuenta.
+    { key: "comunidad", label: "Comunidad", icon: Sparkles, href: "/comunidad" },
     { key: "equipo", label: "Equipo", icon: Users, href: "/dashboard" },
     // CHANGES.md #29: solo el admin ve esta sección, con las dudas que
     // mandan desde el modal de FAQ (?) y las preguntas ya activas ahí.

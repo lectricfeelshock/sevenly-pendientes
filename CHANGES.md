@@ -8,81 +8,6 @@ se hizo).
 
 ## Pendientes
 
-### 17. Sistema de widgets (Pomodoro, calendario y más) que viven en Comunidad y se agregan a tu Perfil
-La idea del Pomodoro (abajo) crece a un sistema de **widgets**:
-herramientas para chambear mejor que primero se ven en la pantalla
-nueva de **Comunidad** (ver la propuesta visual que ya armamos), y cada
-quien elige cuáles quiere tener a la mano en su propio Perfil.
-
-a. **Primeros dos widgets**: un **Pomodoro timer** (ciclos de
-   trabajo/descanso) y un **calendario** para visualizar tus pendientes
-   por día (qué se entrega cuándo, de un vistazo).
-
-b. **En Comunidad**: la sección de widgets los muestra como tarjetas.
-   Cada tarjeta tiene un botón **"+"**, y al pasar el mouse por encima
-   se lee el mensaje **"Agregar widget a mi perfil"**. Al darle clic, ese
-   widget se agrega a tu Perfil (sin quitarlo de Comunidad — ahí se
-   queda disponible para que lo agreguen otros también).
-
-c. **En Perfil**: la tarjeta de "Mi actividad" (abajo del todo, donde
-   hoy está) se reorganiza en una sección de **Widgets** — cada widget
-   que agregaste es su propia tarjeta, y hay una **flecha hacia la
-   derecha** para ir scrolleando entre los widgets que tienes agregados
-   (como un carrusel horizontal, uno a la vez o varios según el ancho
-   de pantalla).
-
-Falta definir (cuando se programe):
-- Pomodoro: duración de los ciclos, si suena alguna alerta al terminar
-  cada uno, si se puede personalizar.
-- Calendario: ¿muestra todos tus pendientes o se puede filtrar por
-  cuenta? ¿Qué pasa al día de clic — abre el desglose del pendiente o
-  solo lo lista?
-- ¿Cómo se quita un widget que ya agregaste a tu Perfil (botón "-" en
-  la propia tarjeta, o se desactiva desde Comunidad)?
-- ¿Qué pasa si le das "+" a un widget que ya tienes agregado — no hace
-  nada, o muestra algún aviso de "ya lo tienes"?
-- "Mi actividad" dentro de este carrusel, ¿es un widget más (el
-  primero, fijo) o se queda aparte, arriba de la sección de Widgets?
-
-### 20. Cronograma diario: línea de tiempo con tus pendientes como bloques que arrastras
-Un apartado nuevo (tipo "mi día") donde eliges de tus pendientes ya
-asignados cuáles vas a trabajar hoy, le pones a cada uno cuánto tiempo
-calculas que te va a tomar, y se te muestra como una línea de tiempo
-con las horas del día — cada pendiente es un rectángulo que ocupa ese
-bloque de horas, y lo puedes arrastrar para moverlo de lugar (algo
-visual tipo Trello, pero para organizar tu tiempo, no un cálculo
-automático de la app).
-
-Aún sin definir bien — lo dejo como opción, cuando lo tenga más claro
-lo detallo. Preguntas abiertas antes de construirlo:
-- El "cuánto tiempo le tomará" a cada pendiente, ¿se guarda como dato
-  nuevo del pendiente (visible para todos) o es privado, solo de mi
-  cronograma del día?
-- Si los bloques que acomodas no alcanzan a caber antes del deadline
-  de un pendiente, ¿hace falta alguna alerta, o es solo una
-  herramienta visual sin validaciones?
-- ¿Se pueden meter ahí también los pendientes que yo solicité (para
-  ver cuándo los va a hacer la otra persona), o solo los que a mí me
-  asignaron?
-- ¿Es solo para hoy (se reinicia cada día) o también se puede armar el
-  de días futuros, tipo semana?
-- Idea nueva a evaluar: un botón de **"Compartir"** en el Cronograma
-  que genere una vista temporal (de solo lectura, tipo liga que
-  expira) de lo que alguien acomodó ese día — pensado para que la
-  jefatura vea en qué está enfocado cada quien sin tener que
-  preguntarlo, y como evidencia de carga de trabajo real al tabulador
-  del #37. Falta definir si expira sola (¿cuánto dura?), si solo se
-  comparte el día de hoy o un rango, y si quien la ve puede abrir el
-  desglose de cada pendiente o nada más ve los bloques y horarios.
-
-### 21. Vista de calendario para deadlines
-_Movida desde PROPUESTAS.md #3._
-
-Un calendario mensual con todos los pendientes que tengan `deadline`
-puesto, para ver de un vistazo qué semana está más saturada — pintando
-los días según qué tan cerca está la fecha (se puede reusar la lógica
-que ya existe en `dueLegend()`).
-
 ### 37. Tabulador: medir en automático cuánto tarda cada quien en avanzar y entregar un pendiente
 Para poder defender tiempos de entrega razonables con datos reales —
 no "a ojo" — en vez de ceder a que todo salga ya mismo: medir cuánto
@@ -108,6 +33,52 @@ Falta definir (cuando se programe):
   construirlo.
 
 ## Historial (aplicadas)
+
+### [x] 17. Sistema de widgets (Pomodoro, calendario y más) que viven en Comunidad y se agregan a tu Perfil
+Pomodoro (25/5, 4 ciclos, beep al terminar) y "Pendientes en calendario"
+(mes chico, con los pendientes reales de quien lo ve) como widgets en
+Comunidad → Herramientas, con botón "+" (cambia a "✓") para agregarlos
+a Perfil; dándole de nuevo al "✓" ahí los quita. Guardado en la tabla
+`profile_widgets`.
+
+Simplificación frente a lo descrito arriba: en Perfil se muestran
+apilados (uno debajo del otro), no como carrusel horizontal con flecha
+— se puede ajustar después si se siente incómodo con varios widgets a
+la vez. El Pomodoro no tiene duración personalizable todavía (fijo en
+25/5) ni persiste entre pestañas/dispositivos — es un cronómetro de la
+sesión, no un registro.
+_Aplicada 2026-12-16._
+
+### [x] 20. Cronograma diario: línea de tiempo con tus pendientes como bloques que arrastras
+Pendientes → nuevo switcher de 3 vistas (Lista / Cronograma / Calendario,
+junto al título). Cronograma: tus pendientes asignados y sin terminar
+aparecen en "Sin acomodar"; con "+ Agendar" se colocan en el timeline del
+día (6am–10pm) a la hora actual, 30 min por default — de ahí sí se
+arrastran verticalmente para moverlos o se redimensionan desde el borde
+inferior. Todo persiste en la tabla `schedule_blocks` (por usuario y
+fecha). Botón "Compartir" genera una liga pública de solo lectura
+(`/compartido/<token>`, tabla `share_links`, expira a las 24 horas) con
+lo acomodado hoy — con el checkbox de "permitir ver el desglose" se
+incluye categoría/urgencia/estado de cada bloque, si no, solo título y
+hora.
+
+Respuestas a lo que quedaba abierto: solo pendientes asignados a ti (no
+los que tú solicitaste); solo el día de hoy (sin semana todavía); el
+tiempo que le dedicas es privado tuyo (vive en `schedule_blocks`, no en
+el pendiente). Simplificación frente al mockup: en vez de arrastrar la
+tarjeta directo desde "Sin acomodar" al timeline, primero se agenda con
+el botón — de ahí sí es 100% arrastrable/redimensionable.
+_Aplicada 2026-12-16._
+
+### [x] 21. Vista de calendario para deadlines
+_Movida desde PROPUESTAS.md #3._
+
+Tercera opción del switcher de Pendientes (junto a Lista y Cronograma):
+mes completo estilo Google Calendar, con tus pendientes como "pills" de
+color según qué tan cerca está el deadline (verde = varios días, ámbar =
+1-2 días, rojo = hoy, negro = vencido), filtro por cuenta, y clic en un
+día muestra la lista completa de lo que vence ese día.
+_Aplicada 2026-12-16._
 
 ### [x] 36. "Descargar Pendientes" (#27): resaltar más el deadline y el estado en cada tarjeta
 _Aplicada 2026-12-16._
