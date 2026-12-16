@@ -8,7 +8,7 @@ import {
   PauseCircle, PlayCircle, Send, LogOut, History, Mail, Users,
   BookOpen, Download, Lock, CheckCheck, BellRing, HelpCircle,
   Image as ImageIcon, Megaphone, Eye, Pencil, Paperclip, Link2, Clock,
-  CalendarClock, ClipboardEdit,
+  CalendarClock, ClipboardEdit, ListTodo, Rows3, CalendarDays,
 } from "lucide-react";
 import { C, R, SH, FONT_SERIF } from "@/lib/theme";
 import BottomNav from "@/components/BottomNav";
@@ -21,6 +21,8 @@ import { shouldFloatFaqBubble } from "@/lib/faq";
 import { usePresence } from "@/lib/presence";
 import OnlineBanner from "@/components/OnlineBanner";
 import DownloadTasksModal from "@/components/DownloadTasksModal";
+import CronoTimelineView from "@/components/CronoTimelineView";
+import CalendarioView from "@/components/CalendarioView";
 import { downloadEventSummaryPdf } from "@/lib/logPdf";
 import { pickChillMessage, CHILL_DEFAULT } from "@/lib/chill-messages";
 
@@ -610,6 +612,9 @@ export default function Dashboard() {
   const [accounts, setAccounts] = useState([]);
   const [accountFilterId, setAccountFilterId] = useState(null); // null = todas las cuentas del usuario
   const [showAccountFilter, setShowAccountFilter] = useState(false);
+  // CHANGES.md #20: Cronograma — "Pendientes" ahora tiene 3 vistas: la lista
+  // de siempre, un timeline del día (arrastrable) y un calendario mensual.
+  const [view, setView] = useState("list"); // "list" | "crono" | "calendar"
 
   const loadAll = useCallback(async () => {
     const { data: t } = await supabase.from("tasks").select("*").order("created_at", { ascending: false });
@@ -1517,6 +1522,27 @@ export default function Dashboard() {
         </div>
       </div>
 
+      {/* CHANGES.md #20: switcher de vistas — Lista / Cronograma / Calendario */}
+      <div className="px-5 pt-3">
+        <div style={{ background: C.subtle, borderRadius: R.pill }} className="flex gap-1 p-1 w-fit">
+          {[["list", "Lista", ListTodo], ["crono", "Cronograma", Rows3], ["calendar", "Calendario", CalendarDays]].map(([key, label, Icon]) => (
+            <button key={key} onClick={() => setView(key)}
+              style={view === key ? { background: C.panel, boxShadow: "0 1px 3px rgba(27,30,36,0.10)", color: C.ink, fontWeight: 700 } : { color: C.inkSoft, fontWeight: 600 }}
+              className="h-9 px-3.5 rounded-full text-[12.5px] whitespace-nowrap flex items-center gap-1.5">
+              <Icon size={14} /> {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {view === "crono" && (
+        <CronoTimelineView profile={profile} tasks={myTasks} subtasks={subtasks} onOpenTask={(t) => setSelected(t)} />
+      )}
+      {view === "calendar" && (
+        <CalendarioView tasks={myTasks} accounts={myAccounts.length > 0 ? myAccounts : accounts} onOpenTask={(t) => setSelected(t)} />
+      )}
+
+      {view === "list" && (<>
       <div className="px-5 pt-4 flex flex-wrap items-center gap-2.5 relative">
         <div style={{ background: C.subtle, borderRadius: R.pill }} className="flex gap-1 p-1 flex-shrink-0">
           {[["requests", "Solicitudes"], ["mine", "Asignados"], ...(isAdmin ? [["popups", "Pop Ups"]] : [])].map(([key, label]) => (
@@ -1720,6 +1746,7 @@ export default function Dashboard() {
       </>
       )}
       </div>
+      </>)}
 
       <BottomNav active="pendientes" profile={profile} onEquipo={() => setShowTeam(true)} />
 

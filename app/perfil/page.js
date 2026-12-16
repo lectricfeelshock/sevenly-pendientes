@@ -9,6 +9,8 @@ import LoadingScreen from "@/components/LoadingScreen";
 import TeamPanel from "@/components/TeamPanel";
 import FaqBubble from "@/components/FaqBubble";
 import OnlineBanner from "@/components/OnlineBanner";
+import PomodoroWidget from "@/components/PomodoroWidget";
+import MiniCalendarWidget from "@/components/MiniCalendarWidget";
 import { usePresence } from "@/lib/presence";
 import { downloadActivityPdf } from "@/lib/logPdf";
 
@@ -35,6 +37,7 @@ export default function PerfilPage() {
   const { onlineIds, joinQueue, dequeueJoin } = usePresence(profile); // CHANGES.md #28
   const [view, setView] = useState("finalizados"); // "finalizados" | "entregados" — el rectángulo de arriba alterna entre ambos
   const [delivered, setDelivered] = useState([]); // entregados en los últimos 7 días: { title, at }
+  const [myWidgets, setMyWidgets] = useState([]); // CHANGES.md #17: widgets de Comunidad agregados aquí
 
   useEffect(() => {
     (async () => {
@@ -114,6 +117,19 @@ export default function PerfilPage() {
       setTeamTasks(tsks || []);
     })();
   }, [profile?.id]);
+
+  useEffect(() => {
+    if (!profile?.id) return;
+    (async () => {
+      const { data } = await supabase.from("profile_widgets").select("widget_key").eq("user_id", profile.id);
+      setMyWidgets((data || []).map((w) => w.widget_key));
+    })();
+  }, [profile?.id]);
+
+  const removeWidget = async (key) => {
+    setMyWidgets((w) => w.filter((x) => x !== key));
+    await supabase.from("profile_widgets").delete().eq("user_id", profile.id).eq("widget_key", key);
+  };
 
   const startEdit = (field) => { setEditing(field); setError(""); setInfo(""); };
   const cancelEdit = () => { setEditing(null); setError(""); };
@@ -239,6 +255,15 @@ export default function PerfilPage() {
               <Download size={14} /> Descargar mi lista de {showDelivered ? "entregados" : "finalizados"}
             </button>
           </div>
+
+          {myWidgets.length > 0 && (
+            <div className="flex flex-col gap-3 mt-1">
+              {myWidgets.includes("pomodoro") && <PomodoroWidget added onToggleAdd={() => removeWidget("pomodoro")} />}
+              {myWidgets.includes("calendario") && (
+                <MiniCalendarWidget tasks={teamTasks.filter((t) => t.assigned_to_id === profile.id)} added onToggleAdd={() => removeWidget("calendario")} />
+              )}
+            </div>
+          )}
 
           <button
             onClick={logout}
