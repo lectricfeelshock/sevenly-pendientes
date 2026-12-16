@@ -66,6 +66,14 @@ lo detallo. Preguntas abiertas antes de construirlo:
   asignaron?
 - ¿Es solo para hoy (se reinicia cada día) o también se puede armar el
   de días futuros, tipo semana?
+- Idea nueva a evaluar: un botón de **"Compartir"** en el Cronograma
+  que genere una vista temporal (de solo lectura, tipo liga que
+  expira) de lo que alguien acomodó ese día — pensado para que la
+  jefatura vea en qué está enfocado cada quien sin tener que
+  preguntarlo, y como evidencia de carga de trabajo real al tabulador
+  del #29. Falta definir si expira sola (¿cuánto dura?), si solo se
+  comparte el día de hoy o un rango, y si quien la ve puede abrir el
+  desglose de cada pendiente o nada más ve los bloques y horarios.
 
 ### 26. Título "Pendientes" debe reflejar la cuenta filtrada
 Cuando se usa el filtro de "cuentas" en Pendientes (la flechita junto al
@@ -92,6 +100,13 @@ finalizados"** que ya existe en Perfil (mismo estilo "Papel suave":
 fondo papel, tarjetas blancas por pendiente, encabezado serif — ver
 `lib/logPdf.js` / `downloadActivityPdf`), pero listando los pendientes
 que cumplan con las casillas elegidas, no solo finalizados.
+
+En cada tarjeta del PDF debe **resaltar más cuándo vence** y el
+**estado** del pendiente (hoy `logPdf.js` solo muestra fecha + título,
+sin deadline ni estado — hay que agregar ambos campos, con más peso
+visual que el resto del texto de la tarjeta). El texto de la fecha de
+vencimiento debe decir **"Deadline: "** seguido de la fecha (no la
+redacción que se use en otras partes de la app).
 
 ### 28. Aviso tipo "push" cuando un compañero se conecta (no en la campanita)
 Cuando alguien del equipo se pone en línea, que le salga a los demás un
@@ -123,6 +138,30 @@ Un calendario mensual con todos los pendientes que tengan `deadline`
 puesto, para ver de un vistazo qué semana está más saturada — pintando
 los días según qué tan cerca está la fecha (se puede reusar la lógica
 que ya existe en `dueLegend()`).
+
+### 29. Tabulador: medir en automático cuánto tarda cada quien en avanzar y entregar un pendiente
+Para poder defender tiempos de entrega razonables con datos reales —
+no "a ojo" — en vez de ceder a que todo salga ya mismo: medir cuánto
+tiempo pasa entre que un pendiente arranca y cuando se entrega.
+
+Posible enfoque: guardar un timestamp cada vez que un pendiente (o
+subtarea) cambia de estado, y calcular con eso el tiempo "activo" que
+tomó (sin contar el tiempo en "Detenido") desde que arrancó hasta que
+se entregó. Se podría ver como un reporte en Perfil o en Equipo — por
+persona, promedio de entrega, y por categoría de pendiente.
+
+Falta definir (cuando se programe):
+- ¿Se cuenta desde que se CREA el pendiente o desde que pasa a "En
+  progreso" (si son momentos distintos)?
+- ¿El tiempo en "Detenido" cuenta o se resta de la medición?
+- ¿Es visible solo para ti (tu propio ritmo) o también por persona
+  para la jefatura?
+- ¿Se guarda un registro de cada cambio de estado (tabla nueva tipo
+  `status_log`), o basta con un par de timestamps
+  (`started_at`/`delivered_at`) en el propio pendiente? Lo primero es
+  más completo pero agrega un registro (escritura) en cada cambio de
+  estado — vale la pena confirmar que no se sienta pesado antes de
+  construirlo.
 
 ## Historial (aplicadas)
 
