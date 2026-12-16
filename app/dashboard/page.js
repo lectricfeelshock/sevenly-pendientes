@@ -8,6 +8,7 @@ import {
   PauseCircle, PlayCircle, Send, LogOut, History, Mail, Users,
   BookOpen, Download, Lock, CheckCheck, BellRing, HelpCircle,
   Image as ImageIcon, Megaphone, Eye, Pencil, Paperclip, Link2, Clock,
+  CalendarClock, ClipboardEdit,
 } from "lucide-react";
 import { C, R, SH, FONT_SERIF } from "@/lib/theme";
 import BottomNav from "@/components/BottomNav";
@@ -17,6 +18,11 @@ import AccountsOnboarding from "@/components/AccountsOnboarding";
 import FaqBubble from "@/components/FaqBubble";
 import FaqModal from "@/components/FaqModal";
 import { shouldFloatFaqBubble } from "@/lib/faq";
+import { usePresence } from "@/lib/presence";
+import OnlineBanner from "@/components/OnlineBanner";
+import DownloadTasksModal from "@/components/DownloadTasksModal";
+import { downloadEventSummaryPdf } from "@/lib/logPdf";
+import { pickChillMessage, CHILL_DEFAULT } from "@/lib/chill-messages";
 
 // Estados que puede elegir la persona ASIGNADA
 const ASSIGNEE_STATUSES = ["No iniciado", "En progreso", "Detenido", "Entregado"];
@@ -30,17 +36,26 @@ const URGENCIES = [
 ];
 const DEFAULT_CATEGORIES = ["Video", "Diseño", "Guiones", "Briefs"];
 const DONE_STATUSES = ["Entregado", "Finalizado"];
+// target de la notificación "¡Se pasó la fecha de entrega!" — al tocarla
+// abre ForgottenSubtasksModal para ese pendiente (`${FORGOTTEN_TARGET}<id>`).
+const FORGOTTEN_TARGET = "forgotten-subtasks:";
+// Al solicitante solo se le ofrece dar por entregado un pendiente (o sus
+// subtareas olvidadas) cuando lleva MÁS de 1 día vencido.
+const FORGOTTEN_MIN_DAYS_LATE = 2;
+
+// Pendiente normal: Individual (o Personal delegado) sin subtareas, asignado
+// a alguien que no es su solicitante — el que el solicitante puede dar por
+// entregado desde ForgottenSubtasksModal.
+function isNormalForgottenCandidate(task, subtasksForTask, requesterIds) {
+  return task.task_type !== "colaborativo" && subtasksForTask.length === 0 &&
+    !!task.assigned_to_id && !requesterIds.includes(task.assigned_to_id);
+}
 // CHANGES.md #12: orden "de mayor a menor" del filtro Estado.
 const STATUS_GROUP_ORDER = ["Finalizado", "Entregado", "Detenido", "En progreso", "No iniciado"];
 const TASK_TYPES = [
   { key: "individual", label: "Individual" },
   { key: "personal", label: "Personal" },
   { key: "colaborativo", label: "Colaborativo" },
-];
-const REPEAT_MODES = [
-  { value: "none", label: "No se repite" },
-  { value: "weekly", label: "Cada semana" },
-  { value: "monthly", label: "Todos los meses" },
 ];
 
 // Un pendiente Personal se muestra como Individual en cuanto se le asigna
@@ -92,6 +107,72 @@ function daysBetweenISO(aISO, bISO) {
 // la semana es una fecha dentro de su propio mes.
 function monthOccurrenceOfISO(dISO) {
   return Math.ceil(new Date(dISO + "T00:00:00").getDate() / 7);
+}
+const WEEKDAY_NAMES = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+const MONTH_OCCURRENCE_NAMES = ["primer", "segundo", "tercer", "cuarto", "último"];
+function fmtLongDateISO(dISO) {
+  return new Date(dISO + "T00:00:00").toLocaleDateString("es-MX", { weekday: "long", day: "numeric", month: "long" });
+}
+// "cada lunes" / "el primer lunes de cada mes" — a partir del día en que aparece.
+function recurrenceLabel(repeatMode, dISO) {
+  const wd = WEEKDAY_NAMES[new Date(dISO + "T00:00:00").getDay()];
+  if (repeatMode === "monthly") return `el ${MONTH_OCCURRENCE_NAMES[Math.min(monthOccurrenceOfISO(dISO), 5) - 1]} ${wd} de cada mes`;
+  return `cada ${wd}`;
+}
+// ---------- Programar pendiente ----------
+// schedule = null (no se programa)
+//          | { mode: "weekly", weekday: 1-5, offset: 0-4 }   → offset en días HÁBILES (lun-vie)
+//          | { mode: "monthly", date: "YYYY-MM-DD", offset: 0-27 } → offset en días naturales
+// La plantilla se sigue guardando como antes (weekday / month_occurrence +
+// deadline_offset_days en días naturales): como el día de la semana es fijo,
+// N días hábiles siempre equivalen al mismo número de días naturales.
+const SCHEDULE_WEEKDAYS = [[1, "Lun"], [2, "Mar"], [3, "Mié"], [4, "Jue"], [5, "Vie"]];
+const WEEKLY_MAX_OFFSET = 4, MONTHLY_MAX_OFFSET = 27;
+function isoOfDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function addDaysISO(dISO, n) {
+  const d = new Date(dISO + "T00:00:00"); d.setDate(d.getDate() + n); return isoOfDate(d);
+}
+function addBusinessDaysISO(dISO, n) {
+  const d = new Date(dISO + "T00:00:00");
+  for (let added = 0; added < n;) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) added += 1; }
+  return isoOfDate(d);
+}
+// El primer día (hoy incluido) que cae en ese día de la semana.
+function nextWeekdayOnOrAfterISO(fromISO, weekday) {
+  const d = new Date(fromISO + "T00:00:00");
+  while (d.getDay() !== weekday) d.setDate(d.getDate() + 1);
+  return isoOfDate(d);
+}
+function scheduleStartISO(sch) {
+  if (!sch) return "";
+  if (sch.mode === "weekly") return sch.weekday ? nextWeekdayOnOrAfterISO(todayISO(), sch.weekday) : "";
+  return sch.date || "";
+}
+// N días después del día en que sale: hábiles si es semanal, naturales si es mensual.
+function scheduleOffsetISO(sch, n) {
+  const start = scheduleStartISO(sch);
+  if (!start) return "";
+  return sch.mode === "weekly" ? addBusinessDaysISO(start, n || 0) : addDaysISO(start, n || 0);
+}
+function scheduleDeadlineISO(sch) { return scheduleOffsetISO(sch, sch?.offset || 0); }
+// Lo inverso: de una fecha, cuántos días (hábiles o naturales) hay desde el día en que sale.
+function scheduleOffsetOfISO(sch, dISO) {
+  const start = scheduleStartISO(sch);
+  if (!start || !dISO || dISO < start) return 0;
+  if (sch.mode !== "weekly") return daysBetweenISO(start, dISO);
+  let n = 0; const d = new Date(start + "T00:00:00");
+  while (isoOfDate(d) < dISO) { d.setDate(d.getDate() + 1); if (d.getDay() !== 0 && d.getDay() !== 6) n += 1; }
+  return n;
+}
+function scheduleOffsetOption(n) {
+  return n === 0 ? "Ese mismo día" : n === 1 ? "1 día después" : `${n} días después`;
+}
+function scheduleOffsetSummary(mode, n) {
+  if (!n) return "el mismo día";
+  const unit = mode === "weekly" ? (n === 1 ? "día hábil" : "días hábiles") : (n === 1 ? "día" : "días");
+  return `${n} ${unit} después`;
 }
 function popupStoragePath(url) {
   const marker = "/storage/v1/object/public/popups/";
@@ -365,7 +446,7 @@ function extractCommentLinks(comments) {
 }
 function urgencyRank(u) { return (URGENCIES.find((x) => x.label === u) || URGENCIES[0]).rank; }
 
-function dueLegend(deadline, status) {
+function dueLegend(deadline, status, chillMessage) {
   if (!deadline || DONE_STATUSES.includes(status)) return null;
   const d = daysUntil(deadline);
   if (d === null) return null;
@@ -377,7 +458,7 @@ function dueLegend(deadline, status) {
   if (d === 1) return { text: "Es mañana", color: C.urgent };
   if (d === 2) return { text: "Faltan 2 días", color: C.amber };
   if (d === 3) return { text: "Faltan 3 días", color: C.amber };
-  return { text: "Todo chill, aún falta", color: C.inkSoft };
+  return { text: chillMessage || CHILL_DEFAULT, color: C.inkSoft };
 }
 
 function normalizeText(s) {
@@ -425,8 +506,8 @@ function UrgencyFlag({ urgency }) {
   const u = URGENCIES.find((x) => x.label === urgency) || URGENCIES[0];
   return <span className="inline-flex items-center gap-1 text-[11px] font-semibold" style={{ color: u.color }}><Flag size={12} fill={u.color} strokeWidth={0} />{u.label}</span>;
 }
-function DeadlineBadge({ deadline, status, hideToday, dark }) {
-  const legend = dueLegend(deadline, status);
+function DeadlineBadge({ deadline, status, hideToday, dark, chillMessage }) {
+  const legend = dueLegend(deadline, status, chillMessage);
   const showLegend = legend && !(hideToday && legend.text === "¡Se entrega hoy!");
   return (
     <div className="text-right flex flex-col items-end gap-1">
@@ -461,9 +542,19 @@ export default function Dashboard() {
   const [profile, setProfile] = useState(null);
   const [profiles, setProfiles] = useState([]);
   const [tasks, setTasks] = useState([]);
+  const [events, setEvents] = useState([]); // CHANGES.md #35: Eventos
   const [notifications, setNotifications] = useState([]);
   const [showNew, setShowNew] = useState(false);
   const [selected, setSelected] = useState(null);
+  // CHANGES.md #35: Eventos — "Nuevo" ahora abre un selector Pendiente/Evento.
+  const [showNewPicker, setShowNewPicker] = useState(false);
+  const [showNewEvent, setShowNewEvent] = useState(false);
+  const [selectedEvent, setSelectedEvent] = useState(null);
+  // Si vienes de la notificación "Se finalizó... ¿Quieres escribir un
+  // resumen?", abre directo la ventanita de resumen (con el borrador que
+  // ya hubiera, porque vive en event.summary) en vez del desglose.
+  const [autoOpenSummaryEventId, setAutoOpenSummaryEventId] = useState(null);
+  const [eventsCollapsed, setEventsCollapsed] = useState(false);
   // CHANGES.md #6: "Asignar cambios" abre el formulario de crear pendiente
   // con el título fijo del pendiente al que se le piden cambios, y sube de
   // ronda cada vez que se repite el ciclo sobre un pendiente que ya venía
@@ -477,6 +568,23 @@ export default function Dashboard() {
   const [showTeam, setShowTeam] = useState(false);
   const [showNotifs, setShowNotifs] = useState(false);
   const [showFaq, setShowFaq] = useState(false); // CHANGES.md #8
+  const { onlineIds, joinQueue, dequeueJoin } = usePresence(profile); // CHANGES.md #28
+  const [contextMenu, setContextMenu] = useState(null); // CHANGES.md #27: { x, y }
+  const [showDownloadTasks, setShowDownloadTasks] = useState(false);
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [contextMenu]);
+  const [forgottenTaskId, setForgottenTaskId] = useState(null); // ForgottenSubtasksModal abierto para este pendiente
   const [showSearch, setShowSearch] = useState(false);
   // CHANGES.md #12: filtro activo del dashboard — reemplaza los tabs de
   // estado de antes por 5 filtros (Todos/Estado/Urgencia/Categoría/Deadline,
@@ -512,12 +620,14 @@ export default function Dashboard() {
     // RLS ya limita esto a generales + propios + compartidos conmigo.
     const { data: res } = await supabase.from("resources").select("*");
     const { data: accs } = await supabase.from("accounts").select("*").order("name");
+    const { data: ev } = await supabase.from("events").select("*").order("event_date", { ascending: true });
     setTasks(t || []);
     setProfiles(p || []);
     setSubtasks(st || []);
     setRecurringTemplates(rt || []);
     setResources(res || []);
     setAccounts(accs || []);
+    setEvents(ev || []);
   }, []);
 
   const loadNotifications = useCallback(async (userId) => {
@@ -661,6 +771,36 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, tasks, subtasks]);
 
+  // Cuando un pendiente lleva más de 1 día vencido con subtareas de otras
+  // personas sin entregar — o sin entregarse, si es un pendiente normal sin
+  // subtareas — se le avisa UNA vez al solicitante (y co-solicitantes). Al tocar la notificación se abre
+  // ForgottenSubtasksModal — el único lugar desde donde puede darlas por
+  // entregadas (ver deliverSubtaskAsRequester / deliverTaskAsRequester).
+  // overdue_requester_notified_for guarda el deadline avisado: si se mueve
+  // y se vuelve a vencer, se avisa de nuevo.
+  useEffect(() => {
+    if (!ready) return;
+    (async () => {
+      for (const t of tasks) {
+        if (!isOverdueUrgent(t) || -daysUntil(t.deadline) < FORGOTTEN_MIN_DAYS_LATE || t.overdue_requester_notified_for === t.deadline) continue;
+        const requesterIds = Array.from(new Set([t.requested_by_id, t.responsible_id, ...(t.co_requester_ids || [])].filter(Boolean)));
+        const taskSubtasks = subtasks.filter((s) => s.task_id === t.id);
+        const isNormal = isNormalForgottenCandidate(t, taskSubtasks, requesterIds);
+        const forgotten = taskSubtasks.filter((s) => s.assigned_to_id && s.status !== "Entregado" && !requesterIds.includes(s.assigned_to_id));
+        if (!isNormal && forgotten.length === 0) continue;
+        const { data: claimed } = await supabase.from("tasks").update({ overdue_requester_notified_for: t.deadline })
+          .eq("id", t.id).or(`overdue_requester_notified_for.is.null,overdue_requester_notified_for.neq.${t.deadline}`).select("id");
+        if (!claimed || claimed.length === 0) continue; // otra sesión ya avisó
+        const n = forgotten.length;
+        const body = isNormal
+          ? `“${t.title}” venció y sigue sin entregarse. Sabemos que a uno se le puede olvidar actualizar la app. Si ya te lo entregaron, toca aquí y tendrás la oportunidad para que tú lo des por entregado.`
+          : `“${t.title}” venció y ${n === 1 ? "quedó 1 subtarea" : `quedaron ${n} subtareas`} sin entregar. Sabemos que a uno se le puede olvidar actualizar la app. Si ya te ${n === 1 ? "la" : "las"} entregaron, toca aquí y tendrás la oportunidad para que tú ${n === 1 ? "la des por entregada" : "las des por entregadas"}.`;
+        for (const rid of requesterIds) await notify(rid, null, body, "¡Se pasó la fecha de entrega!", `${FORGOTTEN_TARGET}${t.id}`);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, tasks, subtasks]);
+
   // CHANGES.md #4b: avisa al solicitante (y co-solicitantes) exactamente 24h
   // después de entregado un pendiente si sigue sin finalizarse — una sola vez
   // por pendiente. Corre en cualquier sesión con el dashboard abierto (se
@@ -787,6 +927,13 @@ export default function Dashboard() {
     await supabase.from("notifications").insert({ user_id: userId, task_id: taskId, message, ...(title ? { title } : {}), ...(target ? { target } : {}) });
     fetch("/api/send-push", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId, title: title || "Terregal", body: message, url: "/dashboard" }) }).catch(() => {});
   };
+  // CHANGES.md #35: Eventos — mismo patrón que addHistory/notify, pero
+  // apuntando a event_id en vez de task_id.
+  const addEventHistory = async (eventId, text) => { await supabase.from("event_history").insert({ event_id: eventId, text }); };
+  const notifyEvent = async (userId, eventId, message, title, target) => {
+    await supabase.from("notifications").insert({ user_id: userId, event_id: eventId, message, ...(title ? { title } : {}), ...(target ? { target } : {}) });
+    fetch("/api/send-push", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ userId, title: title || "Terregal", body: message, url: "/dashboard" }) }).catch(() => {});
+  };
 
   const createTask = async (form) => {
     if (form.scheduling && (form.repeatMode === "weekly" || form.repeatMode === "monthly")) {
@@ -816,10 +963,14 @@ export default function Dashboard() {
         assigned_to_id: form.taskType === "colaborativo" ? null : (form.assignedToId || null),
         team_member_ids: form.taskType === "colaborativo" ? (form.teamMemberIds || []) : [],
         subtask_specs: subtaskSpecs,
-        account_id: form.accountId || null,
+        account_id: form.accountIds?.[0] || null, account_ids: form.accountIds || [],
       }).select().single();
 
-      if (!tplError && tpl) {
+      if (tplError || !tpl) {
+        alert("No se pudo programar el pendiente. Revisa los datos e inténtalo de nuevo.");
+        return;
+      }
+      {
         const assignee = form.taskType === "colaborativo" ? null : profiles.find((p) => p.id === form.assignedToId);
         const requester = profiles.find((p) => p.id === form.requestedById);
         const coRequesters = (form.coRequesterIds || []).map((id) => profiles.find((p) => p.id === id)).filter(Boolean);
@@ -832,10 +983,11 @@ export default function Dashboard() {
           assigned_to_name: assignee ? assignee.name : "",
           team_member_ids: form.taskType === "colaborativo" ? (form.teamMemberIds || []) : [],
           deadline: form.deadline, urgency: form.urgency || "Media",
+          chill_message: pickChillMessage(form.deadline),
           request_date: form.scheduledDate,
           recurring_template_id: tpl.id,
           created_by: profile.id,
-          account_id: form.accountId || null,
+          account_id: form.accountIds?.[0] || null, account_ids: form.accountIds || [],
         }).select().single();
 
         if (firstTask) {
@@ -868,6 +1020,7 @@ export default function Dashboard() {
       requested_by: requester ? requester.name : profile.name, requested_by_id: form.requestedById || profile.id,
       co_requester_ids: coRequesters.map((p) => p.id), co_requester_names: coRequesters.map((p) => p.name),
       deadline: form.deadline || null, urgency: form.urgency || "Media",
+      chill_message: pickChillMessage(form.deadline),
       assigned_to_id: form.assignedToId || null, assigned_to_name: assignee ? assignee.name : "",
       team_member_ids: form.teamMemberIds || [],
       // "Programar pendiente" sin repetición: el pendiente nace con su Día
@@ -876,7 +1029,7 @@ export default function Dashboard() {
       ...(form.scheduling && form.scheduledDate ? { request_date: form.scheduledDate } : {}),
       ...(form.changesRound ? { changes_round: form.changesRound } : {}),
       created_by: profile.id,
-      account_id: form.accountId || null,
+      account_id: form.accountIds?.[0] || null, account_ids: form.accountIds || [],
     }).select().single();
 
     if (!error && data) {
@@ -958,6 +1111,9 @@ export default function Dashboard() {
   };
 
   const updateTask = async (task, patch, historyNote) => {
+    // Si se mueve el deadline, se vuelve a escoger la frase "Todo chill" (o se
+    // quita si ya no faltan 4+ días).
+    if ("deadline" in patch) patch = { ...patch, chill_message: pickChillMessage(patch.deadline, task.chill_message) };
     await supabase.from("tasks").update(patch).eq("id", task.id);
     if (historyNote) {
       await addHistory(task.id, historyNote);
@@ -970,7 +1126,9 @@ export default function Dashboard() {
     await supabase.from("tasks").update({ status: "Finalizado", finalized_at: new Date().toISOString() }).eq("id", task.id);
     await addHistory(task.id, `${profile.name} finalizó el pendiente`);
     await notifyFollowers(task, `${profile.name} finalizó "${task.title}"`);
-    await supabase.from("finalized_log").insert({ user_id: task.assigned_to_id || task.requested_by_id, task_title: task.title, delivered_at: task.delivered_at || null });
+    // Si lo entregó el solicitante porque se venció (delivered_by_requester),
+    // no le cuenta al asignado.
+    if (!task.delivered_by_requester) await supabase.from("finalized_log").insert({ user_id: task.assigned_to_id || task.requested_by_id, task_title: task.title, delivered_at: task.delivered_at || null });
     await refreshSelected(task.id);
   };
 
@@ -991,6 +1149,58 @@ export default function Dashboard() {
   };
 
   const deleteTask = async (id) => { await supabase.from("tasks").delete().eq("id", id); setSelected(null); loadAll(); };
+
+  // CHANGES.md #35: Eventos.
+  const createEvent = async (form) => {
+    const { data: created } = await supabase.from("events").insert({
+      title: form.title, description: form.description || null, category: form.category,
+      account_ids: form.accountIds, team_member_ids: form.teamMemberIds,
+      event_date: form.eventDate, start_time: form.startTime, end_time: form.endTime || null,
+      created_by: profile.id,
+    }).select().single();
+    setShowNewEvent(false);
+    if (created) {
+      await addEventHistory(created.id, `${profile.name} creó el evento`);
+      for (const id of form.teamMemberIds) {
+        if (id !== profile.id) await notifyEvent(id, created.id, `Te invitaron a ${form.title}`, "Nuevo evento");
+      }
+    }
+    loadAll();
+  };
+  const updateEvent = async (event, patch, historyText) => {
+    await supabase.from("events").update(patch).eq("id", event.id);
+    if (historyText) await addEventHistory(event.id, historyText);
+    loadAll();
+  };
+  const deleteEvent = async (id) => { await supabase.from("events").delete().eq("id", id); setSelectedEvent(null); loadAll(); };
+  const confirmEventAttendance = async (event) => {
+    if ((event.confirmed_ids || []).includes(profile.id)) return;
+    await supabase.from("events").update({ confirmed_ids: [...(event.confirmed_ids || []), profile.id] }).eq("id", event.id);
+    await addEventHistory(event.id, `${profile.name} confirmó su asistencia`);
+    const others = (event.team_member_ids || []).filter((id) => id !== profile.id);
+    for (const id of others) await notifyEvent(id, event.id, `${profile.name} ha confirmado su asistencia a "${event.title}"`);
+    loadAll();
+  };
+  const postponeEvent = async (event, patch, commentText) => {
+    await supabase.from("event_comments").insert({ event_id: event.id, author_id: profile.id, author_name: profile.name, text: `📅 Movió la fecha y hora a ${fmtEventDate(patch.event_date)} · ${fmtEventTime(patch.start_time)}: ${commentText}` });
+    await supabase.from("events").update(patch).eq("id", event.id);
+    await addEventHistory(event.id, `${profile.name} cambió la fecha y hora`);
+    const others = (event.team_member_ids || []).filter((id) => id !== profile.id);
+    for (const id of others) await notifyEvent(id, event.id, `${profile.name} cambió la fecha y hora de "${event.title}" a ${fmtEventDate(patch.event_date)} · ${fmtEventTime(patch.start_time)}. Motivo: ${commentText}`);
+    loadAll();
+  };
+  const finalizeEvent = async (event, summaryText) => {
+    await supabase.from("events").update({ finalized_at: new Date().toISOString(), summary: summaryText || event.summary || null }).eq("id", event.id);
+    await addEventHistory(event.id, `${profile.name} finalizó el evento`);
+    const others = (event.team_member_ids || []).filter((id) => id !== profile.id);
+    for (const id of others) await notifyEvent(id, event.id, `Se finalizó "${event.title}" ¿Quieres escribir un resumen del evento?`, undefined, "summary");
+    setSelectedEvent(null);
+    loadAll();
+  };
+  const saveEventSummaryDraft = async (event, text) => {
+    await supabase.from("events").update({ summary: text }).eq("id", event.id);
+    loadAll();
+  };
   // "Borrar pendientes programados": borra esta instancia Y detiene la
   // recurrencia (la plantilla deja de generar nuevas). "Borrar" solo pasa
   // por deleteTask de arriba, sin tocar la plantilla.
@@ -1051,6 +1261,41 @@ export default function Dashboard() {
     loadAll();
   };
 
+  // El solicitante entrega una subtarea olvidada de un pendiente vencido
+  // (solo desde ForgottenSubtasksModal): no le cuenta al asignado como
+  // entregada (delivered_by_requester) y se le suma un strike en silencio —
+  // a él solo se le avisa que mantenga la app al día.
+  const deliverSubtaskAsRequester = async (subtask) => {
+    const task = tasks.find((t) => t.id === subtask.task_id);
+    if (!task) return;
+    await supabase.from("subtasks").update({ status: "Entregado", delivered_at: new Date().toISOString(), delivered_by_requester: true }).eq("id", subtask.id);
+    await supabase.from("strikes").insert({ user_id: subtask.assigned_to_id, task_title: task.title, reason: `${profile.name} entregó la subtarea "${subtask.title}" porque se venció sin actualizarse` });
+    await addHistory(task.id, `${profile.name} marcó como entregada la subtarea "${subtask.title}" de ${subtask.assigned_to_name} (vencida)`);
+    await notify(
+      subtask.assigned_to_id, task.id,
+      `Acaban de marcar como entregada tu subtarea "${subtask.title}" en "${task.title}" porque ya había vencido y seguía sin actualizarse. Intenta mantener al día el avance de tus actividades en la app.`,
+      "¡No dejes olvidada la app!"
+    );
+    const forTask = subtasks.filter((s) => s.task_id === subtask.task_id).map((s) => (s.id === subtask.id ? { ...s, status: "Entregado" } : s));
+    await applyGeneralStatusFromSubtasks(subtask.task_id, forTask);
+    loadAll();
+  };
+
+  // Igual que deliverSubtaskAsRequester, pero para un pendiente normal (sin
+  // subtareas). delivery_reminder_sent en true: el
+  // propio solicitante lo acaba de marcar, no hace falta recordárselo a las 24h.
+  const deliverTaskAsRequester = async (task) => {
+    await supabase.from("tasks").update({ status: "Entregado", delivered_at: new Date().toISOString(), delivery_reminder_sent: true, delivered_by_requester: true }).eq("id", task.id);
+    await supabase.from("strikes").insert({ user_id: task.assigned_to_id, task_title: task.title, reason: `${profile.name} entregó el pendiente porque se venció sin actualizarse` });
+    await addHistory(task.id, `${profile.name} marcó como entregado el pendiente de ${task.assigned_to_name} (vencido)`);
+    await notify(
+      task.assigned_to_id, task.id,
+      `Acaban de marcar como entregado tu pendiente "${task.title}" porque ya había vencido y seguía sin actualizarse. Intenta mantener al día el avance de tus actividades en la app.`,
+      "¡No dejes olvidada la app!"
+    );
+    loadAll();
+  };
+
   const updateSubtaskDescription = async (subtask, description) => {
     await supabase.from("subtasks").update({ description }).eq("id", subtask.id);
     loadAll();
@@ -1088,7 +1333,11 @@ export default function Dashboard() {
   // cuenta con él. Si el gerente todavía no configuró sus cuentas en Mi
   // perfil, no se restringe nada (se sigue viendo a todo el equipo).
   const viewAsCandidates = profiles.filter((p) => p.id !== profile.id && p.role !== "admin")
-    .filter((p) => (profile.account_ids || []).length === 0 || (p.account_ids || []).some((id) => (profile.account_ids || []).includes(id)));
+    .filter((p) => (profile.account_ids || []).length === 0 || (p.account_ids || []).some((id) => (profile.account_ids || []).includes(id)))
+    // CHANGES.md #30: Mi equipo respeta el filtro de cuentas de Pendientes —
+    // con "Todas las cuentas" salen todos los que comparten alguna cuenta
+    // contigo; con una cuenta elegida, solo los de esa cuenta.
+    .filter((p) => !accountFilterId || (p.account_ids || []).includes(accountFilterId));
   const effectiveId = viewingAs || profile.id;
   const viewingProfile = viewingAs ? profiles.find((p) => p.id === viewingAs) : null;
 
@@ -1123,11 +1372,23 @@ export default function Dashboard() {
   let base = tasks;
   if (primaryTab === "requests") base = tasks.filter((t) => isRequesterOf(t, effectiveId));
   else if (primaryTab === "mine") base = tasks.filter((t) => isAssignedTo(t, effectiveId) && !isProgramado(t));
-  if (accountFilterId) base = base.filter((t) => t.account_id === accountFilterId);
+  if (accountFilterId) base = base.filter((t) => taskAccountIds(t).includes(accountFilterId));
   // Universo de la búsqueda avanzada (CHANGES.md #1): siempre "todos mis
   // pendientes" — los que solicité o me asignaron — sin importar qué pestaña
   // esté activa.
   const myTasks = tasks.filter((t) => isRequesterOf(t, effectiveId) || isAssignedTo(t, effectiveId));
+  // CHANGES.md #27: categorías disponibles para el modal de "Descargar
+  // Pendientes" — sobre todo mi universo (solicité o me asignaron), no solo
+  // la pestaña activa, para no esconder opciones del PDF.
+  const myCategoryOptions = Array.from(new Set(myTasks.map((t) => t.category).filter(Boolean))).sort();
+  // CHANGES.md #35: Eventos — solo en "Asignados", a todos los del equipo
+  // de trabajo (no hay solicitante), respetando el filtro de cuenta.
+  const myEvents = sortMyEvents(
+    events
+      .filter((e) => (e.team_member_ids || []).includes(effectiveId))
+      .filter((e) => !accountFilterId || (e.account_ids || []).includes(accountFilterId)),
+    activeFilter
+  );
 
   const filtered = base.filter((t) => {
     if (activeFilter.type === "Programados") return isProgramado(t);
@@ -1209,16 +1470,27 @@ export default function Dashboard() {
             <span className="flex items-center justify-center w-full h-full"><HelpCircle size={18} /></span>
           </button>
         )}
-        <button onClick={() => setShowNew(true)}
-          style={{ background: C.ink, color: C.paper, borderRadius: R.pill, height: 44 }}
-          className="px-4 flex items-center gap-1.5 text-[13.5px] font-semibold flex-shrink-0 whitespace-nowrap">
-          <Plus size={16} /> <span className="hidden sm:inline">Nuevo pendiente</span>
-        </button>
+        <div className="relative flex-shrink-0">
+          <button onClick={() => setShowNewPicker((v) => !v)}
+            style={{ background: C.ink, color: C.paper, borderRadius: R.pill, height: 44 }}
+            className="px-4 flex items-center gap-1.5 text-[13.5px] font-semibold whitespace-nowrap">
+            <Plus size={16} /> <span className="hidden sm:inline">Nuevo</span>
+          </button>
+          {showNewPicker && (
+            <>
+              <div className="fixed inset-0 z-30" onClick={() => setShowNewPicker(false)} />
+              <div style={{ background: C.panel, borderRadius: R.lg, boxShadow: SH.card }} className="absolute right-0 top-full mt-1.5 z-40 min-w-[170px] py-1.5">
+                <button onClick={() => { setShowNewPicker(false); setShowNew(true); }} className="w-full text-left px-3.5 py-2.5 text-sm flex items-center gap-2" style={{ color: C.ink }}><ClipboardEdit size={15} style={{ color: C.inkSoft }} /> Pendiente</button>
+                <button onClick={() => { setShowNewPicker(false); setShowNewEvent(true); }} className="w-full text-left px-3.5 py-2.5 text-sm flex items-center gap-2" style={{ color: C.ink }}><CalendarClock size={15} style={{ color: C.inkSoft }} /> Evento</button>
+              </div>
+            </>
+          )}
+        </div>
       </div>
       <div className="px-5 pt-4">
         <div className="relative inline-block">
           <button onClick={() => myAccounts.length > 0 && setShowAccountFilter((v) => !v)} className="flex items-center gap-1.5">
-            <h1 style={{ color: C.ink, fontFamily: FONT_SERIF, fontSize: 32, fontWeight: 500, letterSpacing: "-0.01em" }} className="leading-[1.08]">Pendientes</h1>
+            <h1 style={{ color: C.ink, fontFamily: FONT_SERIF, fontSize: 32, fontWeight: 500, letterSpacing: "-0.01em" }} className="leading-[1.08]">{accountFilterId ? accounts.find((a) => a.id === accountFilterId)?.name || "Todas las cuentas" : "Todas las cuentas"}</h1>
             {myAccounts.length > 0 && <ChevronDown size={18} style={{ color: C.inkSoft, transform: showAccountFilter ? "rotate(180deg)" : "none", marginTop: 4 }} />}
           </button>
           {showAccountFilter && (
@@ -1235,7 +1507,6 @@ export default function Dashboard() {
           )}
         </div>
         <div className="flex items-center gap-2 mt-1.5 text-[13.5px]" style={{ color: C.inkSoft }}>
-          {accountFilterId && <span style={{ color: C.inkMedium, fontWeight: 600 }}>{accounts.find((a) => a.id === accountFilterId)?.name} ·</span>}
           <span>{activeInTab.length} activo{activeInTab.length === 1 ? "" : "s"}</span>
           {dueTodayCount > 0 && (
             <>
@@ -1370,7 +1641,7 @@ export default function Dashboard() {
                     className="w-full text-left px-3.5 py-2 text-sm">{p.name}</button>
                 ))}
                 {viewAsCandidates.length === 0 && (profile.account_ids || []).length > 0 && (
-                  <p className="px-3.5 py-2 text-xs" style={{ color: C.inkSoft }}>Nadie más comparte tus cuentas todavía.</p>
+                  <p className="px-3.5 py-2 text-xs" style={{ color: C.inkSoft }}>{accountFilterId ? "Nadie más está en esta cuenta todavía." : "Nadie más comparte tus cuentas todavía."}</p>
                 )}
               </div>
             )}
@@ -1384,12 +1655,37 @@ export default function Dashboard() {
         </div>
       )}
 
+      <div
+        className="min-h-[60vh]"
+        onContextMenu={(e) => {
+          if (e.target.closest("[data-taskrow]")) return;
+          e.preventDefault();
+          setContextMenu({ x: e.clientX, y: e.clientY });
+        }}
+      >
       {primaryTab === "popups" && isAdmin ? (
         <PopupsAdminPanel profile={profile} profiles={assignableProfiles} tasks={tasks} subtasks={subtasks} />
       ) : (
       <>
 
       <div className="max-w-3xl mx-auto px-5 pb-10">
+        {primaryTab === "mine" && myEvents.length > 0 && (
+          <div className="mt-2 mb-2">
+            <button type="button" onClick={() => setEventsCollapsed((v) => !v)} className="flex items-center gap-2 mb-3">
+              <CalendarClock size={14} style={{ color: C.signal }} />
+              <span style={{ color: C.inkMedium, fontSize: 11.5, fontWeight: 700, letterSpacing: "0.11em" }} className="uppercase">Eventos</span>
+              <span style={{ minWidth: 20, height: 20, padding: "0 6px", borderRadius: R.pill, background: C.subtle, color: C.inkMedium, fontSize: 11, fontWeight: 700 }} className="flex items-center justify-center">{myEvents.length}</span>
+              <ChevronDown size={14} style={{ color: C.inkSoft, transform: eventsCollapsed ? "rotate(-90deg)" : "none", transition: "transform 0.15s" }} />
+            </button>
+            {!eventsCollapsed && (
+            <div className="flex flex-col gap-2.5">
+              {myEvents.map((ev) => (
+                <EventRow key={ev.id} event={ev} profiles={profiles} onOpen={() => setSelectedEvent(ev)} onPostpone={postponeEvent} onFinalize={finalizeEvent} />
+              ))}
+            </div>
+            )}
+          </div>
+        )}
         {flatDeadlineList ? (
           <>
             {flatDeadlineList.length === 0 && <div className="text-center py-16" style={{ color: C.inkSoft }}><p className="text-sm">No hay pendientes que coincidan con el filtro.</p></div>}
@@ -1423,17 +1719,55 @@ export default function Dashboard() {
       </div>
       </>
       )}
+      </div>
 
       <BottomNav active="pendientes" profile={profile} onEquipo={() => setShowTeam(true)} />
 
       {showNew && <NewTaskForm onClose={() => { setShowNew(false); setAssignChangesFor(null); }} onCreate={createTask} onCreatePopup={createPopup} profiles={assignableProfiles} profile={profile} isAdmin={isAdmin} tasks={tasks} subtasks={subtasks} initialData={assignChangesFor} accounts={myAccounts.length > 0 ? myAccounts : accounts} />}
       {popupQueue[0] && <PopupModal popup={popupQueue[0]} onClose={dismissPopup} tasks={tasks} subtasks={subtasks} profiles={profiles} onFinalizeTask={finalizeTask} />}
       {selected && <TaskDetail task={selected} onClose={() => setSelected(null)} onUpdate={updateTask} onDelete={deleteTask} onDeleteRecurring={deleteRecurringTask} recurringTemplates={recurringTemplates} onFinalize={finalizeTask} onDeliver={deliverTask} profiles={profiles} assignableProfiles={assignableProfiles} profile={profile} notify={notify} subtasks={subtasks.filter((s) => s.task_id === selected.id)} onAddSubtask={addSubtask} onUpdateSubtaskStatus={updateSubtaskStatus} onUpdateSubtaskDescription={updateSubtaskDescription} onUpdateSubtaskDeadline={updateSubtaskDeadline} onAssignChanges={startAssignChanges} viewerIsGerente={!!viewingAs && !isAdmin} onCommentsRead={reloadMyCommentReads} />}
-      {showTeam && <TeamPanel onClose={() => setShowTeam(false)} profiles={assignableProfiles} tasks={tasks} />}
-      {showFaq && <FaqModal onClose={() => setShowFaq(false)} />}
+      {showTeam && <TeamPanel onClose={() => setShowTeam(false)} profiles={assignableProfiles} tasks={tasks} onlineIds={onlineIds} />}
+      {showFaq && <FaqModal onClose={() => setShowFaq(false)} profile={profile} />}
+      <OnlineBanner queue={joinQueue} onDequeue={dequeueJoin} />
+      {contextMenu && (
+        <div
+          style={{ position: "fixed", left: contextMenu.x, top: contextMenu.y, background: C.panel, borderRadius: R.lg, boxShadow: SH.card, zIndex: 80 }}
+          className="py-1.5 min-w-[190px]"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            onClick={() => { setShowDownloadTasks(true); setContextMenu(null); }}
+            style={{ color: C.ink }}
+            className="w-full text-left px-3.5 py-2.5 text-sm flex items-center gap-2"
+          >
+            <Download size={15} style={{ color: C.inkSoft }} /> {viewingProfile ? `Descargar pendientes de ${viewingProfile.name}` : "Descargar Pendientes"}
+          </button>
+        </div>
+      )}
+      {showDownloadTasks && (
+        <DownloadTasksModal
+          onClose={() => setShowDownloadTasks(false)}
+          tasks={myTasks} subtasks={subtasks} accounts={myAccounts}
+          categoryOptions={myCategoryOptions} effectiveId={effectiveId}
+          viewerName={viewingProfile ? viewingProfile.name : profile.name}
+        />
+      )}
+      {forgottenTaskId && <ForgottenSubtasksModal task={tasks.find((t) => t.id === forgottenTaskId)} subtasks={subtasks.filter((s) => s.task_id === forgottenTaskId)} profile={profile} onDeliver={deliverSubtaskAsRequester} onDeliverTask={deliverTaskAsRequester} onClose={() => setForgottenTaskId(null)} />}
       <FaqBubble profile={profile} onDismiss={(iso) => setProfile((p) => ({ ...p, faq_bubble_dismissed_at: iso }))} />
-      {showNotifs && <NotificationsPanel onClose={() => setShowNotifs(false)} notifications={notifications} onOpenTask={(taskId) => { const t = tasks.find((x) => x.id === taskId); if (t) setSelected(t); setShowNotifs(false); }} onOpenFilter={(target) => { if (target === "requests:Entregado") { setPrimaryTab("requests"); setActiveFilter({ type: "Estado", value: "Entregado" }); } setShowNotifs(false); }} pushSupported={pushSupported} pushEnabled={pushEnabled} onEnablePush={enablePush} />}
+      {showNotifs && <NotificationsPanel onClose={() => setShowNotifs(false)} notifications={notifications} onOpenTask={(taskId) => { const t = tasks.find((x) => x.id === taskId); if (t) setSelected(t); setShowNotifs(false); }} onOpenEvent={(eventId, target) => { const ev = events.find((x) => x.id === eventId); if (ev) { setSelectedEvent(ev); setAutoOpenSummaryEventId(target === "summary" ? eventId : null); } setShowNotifs(false); }} onOpenFilter={(target) => { if (target.startsWith(FORGOTTEN_TARGET)) setForgottenTaskId(target.slice(FORGOTTEN_TARGET.length)); else if (target === "requests:Entregado") { setPrimaryTab("requests"); setActiveFilter({ type: "Estado", value: "Entregado" }); } setShowNotifs(false); }} pushSupported={pushSupported} pushEnabled={pushEnabled} onEnablePush={enablePush} />}
       {showSearch && <SearchModal onClose={() => setShowSearch(false)} tasks={myTasks} profiles={profiles} resources={resources} onOpenTask={(t) => { setSelected(t); setShowSearch(false); }} onOpenResource={(r) => { setShowSearch(false); router.push(`/biblioteca?open=${r.id}`); }} />}
+      {showNewEvent && <NewEventForm onClose={() => setShowNewEvent(false)} onCreate={createEvent} profiles={assignableProfiles} profile={profile} accounts={myAccounts.length > 0 ? myAccounts : accounts} />}
+      {selectedEvent && (
+        <EventDetail
+          event={events.find((x) => x.id === selectedEvent.id) || selectedEvent}
+          onClose={() => { setSelectedEvent(null); setAutoOpenSummaryEventId(null); }}
+          onUpdate={updateEvent} onDelete={deleteEvent}
+          onConfirm={confirmEventAttendance} onPostpone={postponeEvent}
+          onFinalize={finalizeEvent} onSaveDraft={saveEventSummaryDraft}
+          profiles={profiles} profile={profile}
+          autoOpenSummary={autoOpenSummaryEventId === selectedEvent.id}
+        />
+      )}
     </div>
   );
 }
@@ -1460,6 +1794,7 @@ function TaskRow({ task, onOpen, unreadComments = 0 }) {
   return (
     <button
       onClick={onOpen}
+      data-taskrow
       style={{ borderRadius: R.lg, background: overdue ? C.spine : urgent ? "#FBEFEB" : C.panel, boxShadow: SH.card }}
       className="w-full text-left p-[14px] flex gap-3"
     >
@@ -1494,16 +1829,23 @@ function TaskRow({ task, onOpen, unreadComments = 0 }) {
         </div>
       </div>
       <div className="flex flex-col items-end gap-1 flex-shrink-0">
-        <DeadlineBadge deadline={task.deadline} status={task.status} hideToday={sameDay} dark={overdue} />
+        <DeadlineBadge deadline={task.deadline} status={task.status} hideToday={sameDay} dark={overdue} chillMessage={task.chill_message} />
         {sameDay && <div className="text-[10px] font-bold text-right" style={{ color: C.urgent }}>De hoy para hoy 💀</div>}
       </div>
     </button>
   );
 }
 
+// CHANGES.md #33: un pendiente puede tener varias cuentas. account_ids es la
+// lista completa; account_id (la primera) se conserva por compatibilidad.
+function taskAccountIds(t) {
+  return t.account_ids?.length ? t.account_ids : (t.account_id ? [t.account_id] : []);
+}
+
 function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAdmin, tasks, subtasks, initialData, accounts }) {
   const [mode, setMode] = useState("pendiente"); // "pendiente" | "popup" (solo admins ven el selector)
-  const [accountId, setAccountId] = useState("");
+  const [accountIds, setAccountIds] = useState([]); // varias cuentas por pendiente (CHANGES.md #33)
+  const toggleAccount = (id) => setAccountIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
   // Elegir cuenta es su propia ventanita, antes de la de Individual/Colaborativo.
   const [accountChosen, setAccountChosen] = useState(accounts.length === 0);
   const [taskType, setTaskType] = useState("individual"); // individual | personal | colaborativo
@@ -1516,10 +1858,21 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
   // Individual y Colaborativo: Programar pendiente (Día programado +
   // repetición opcional). El día de la semana / ocurrencia del mes no se
   // elige a mano — sale del Día programado.
-  const [scheduling, setScheduling] = useState(false);
-  const [scheduledDate, setScheduledDate] = useState("");
-  const [repeatMode, setRepeatMode] = useState("none"); // "none" | "weekly" | "monthly"
-  const [showRepeatMenu, setShowRepeatMenu] = useState(false);
+  // Se elige desde el relojito junto a "Crear pendiente" (ventanita
+  // "Programar pendiente"). Ver SCHEDULE_* arriba.
+  const [schedule, setSchedule] = useState(null);
+  const [scheduleDraft, setScheduleDraft] = useState(null); // lo que se edita en la ventanita antes de "Listo"
+  const scheduling = !!schedule;
+  const repeatMode = schedule?.mode || "none";
+  const scheduledDate = scheduleStartISO(schedule);
+  // Al abrir la ventanita, cada subtarea con título trae su deadline como
+  // "días después" (si ya estaba programado) o, si no, el mismo del general.
+  const openSchedule = () => {
+    const base = schedule ? { ...schedule } : { mode: "weekly", weekday: null, date: "", offset: 0 };
+    const subOffsets = {};
+    subtaskRows.forEach((r, i) => { subOffsets[i] = schedule && r.deadline ? scheduleOffsetOfISO(schedule, r.deadline) : base.offset; });
+    setScheduleDraft({ ...base, subOffsets });
+  };
 
   // Colaborativo: equipo + subtareas
   const [teamMemberIds, setTeamMemberIds] = useState([]);
@@ -1562,8 +1915,14 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
   });
 
   // CHANGES.md #19: "Asignar a" ahora también te incluye a ti mismo.
-  const individualAssignable = profiles;
-  const assignedToProfile = individualAssignable.find((p) => p.id === assignedToId);
+  // CHANGES.md #32: con la(s) cuenta(s) elegida(s) al inicio, "Solicita", "Asignar a"
+  // (individual) y "Equipo de trabajo" (colaborativo) solo ofrecen a quienes pertenecen a
+  // esa cuenta (más tú mismo). Sin cuenta (no hay cuentas), sale todo el equipo.
+  const accountMembers = accountIds.length > 0
+    ? profiles.filter((p) => p.id === profile.id || (p.account_ids || []).some((id) => accountIds.includes(id)))
+    : profiles;
+  const individualAssignable = accountMembers;
+  const assignedToProfile = profiles.find((p) => p.id === assignedToId);
   const [showAssignPicker, setShowAssignPicker] = useState(false);
 
   const toggleTeamMember = (id) => {
@@ -1589,15 +1948,18 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
   const usesDeadlineRules = taskType === "individual" || taskType === "colaborativo";
   const todayStr = todayISO();
   const baseDateStr = scheduling && scheduledDate ? scheduledDate : todayStr;
+  // Si está programado, el deadline sale de la ventanita "Programar
+  // pendiente" (X días después de que aparece) — esta es la fecha de la 1ª vez.
+  const effectiveDeadline = scheduling ? scheduleDeadlineISO(schedule) : deadline;
   const subtaskDeadlines = usesDeadlineRules ? subtaskRows.map((r) => r.deadline).filter(Boolean) : [];
   const maxSubtaskDeadline = subtaskDeadlines.length ? subtaskDeadlines.reduce((a, b) => (a > b ? a : b)) : null;
   const minGeneralDeadline = maxSubtaskDeadline && maxSubtaskDeadline > baseDateStr ? maxSubtaskDeadline : baseDateStr;
   const deadlineError = !usesDeadlineRules ? "" :
-    scheduling && !scheduledDate ? "Elige el día programado." :
-    scheduling && repeatMode !== "none" && !deadline ? "Elige el deadline general." :
-    deadline && deadline < baseDateStr ? `El deadline general no puede ser antes de ${scheduling ? "el día programado" : "hoy"}.` :
-    subtaskDeadlines.some((d) => d < baseDateStr) ? `El deadline de una subtarea no puede ser antes de ${scheduling ? "el día programado" : "hoy"}.` :
-    (deadline && maxSubtaskDeadline && deadline < maxSubtaskDeadline) ? "El deadline general no puede ser antes que el de alguna subtarea." :
+    scheduling && !scheduledDate ? "Elige el primer día en que va a aparecer." :
+    taskType === "colaborativo" && !effectiveDeadline ? "El deadline general es obligatorio en un pendiente colaborativo." :
+    effectiveDeadline && effectiveDeadline < baseDateStr ? `El deadline general no puede ser antes de ${scheduling ? "el día en que aparece" : "hoy"}.` :
+    subtaskDeadlines.some((d) => d < baseDateStr) ? `El deadline de una subtarea no puede ser antes de ${scheduling ? "el día en que aparece" : "hoy"}.` :
+    (effectiveDeadline && maxSubtaskDeadline && effectiveDeadline < maxSubtaskDeadline) ? "El deadline general no puede ser antes que el de alguna subtarea." :
     "";
 
   const submit = () => {
@@ -1606,12 +1968,12 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
     const changesRound = initialData?.changesRound || null;
     if (taskType === "individual") {
       if (!assignedToId || deadlineError) return;
-      onCreate({ title, description, category: finalCategory, taskType, requestedById: requesterId, coRequesterIds, deadline, urgency, assignedToId, subtasks: subtaskRows, scheduling, scheduledDate, repeatMode, changesRound, accountId });
+      onCreate({ title, description, category: finalCategory, taskType, requestedById: requesterId, coRequesterIds, deadline: effectiveDeadline, urgency, assignedToId, subtasks: subtaskRows, scheduling, scheduledDate, repeatMode, changesRound, accountIds });
     } else if (taskType === "personal") {
-      onCreate({ title, description, category: finalCategory, taskType, requestedById: profile.id, deadline, urgency, assignedToId: profile.id, changesRound, accountId });
+      onCreate({ title, description, category: finalCategory, taskType, requestedById: profile.id, deadline, urgency, assignedToId: profile.id, changesRound, accountIds });
     } else if (taskType === "colaborativo") {
       if (teamMemberIds.length < 2 || deadlineError || missingSubtaskCoverage) return;
-      onCreate({ title, description, category: finalCategory, taskType, requestedById: profile.id, coRequesterIds, deadline, urgency, teamMemberIds, subtasks: subtaskRows, scheduling, scheduledDate, repeatMode, changesRound, accountId });
+      onCreate({ title, description, category: finalCategory, taskType, requestedById: profile.id, coRequesterIds, deadline: effectiveDeadline, urgency, teamMemberIds, subtasks: subtaskRows, scheduling, scheduledDate, repeatMode, changesRound, accountIds });
     }
   };
 
@@ -1672,7 +2034,7 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
           </button>
           {showRequesterSelect && (
             <div style={{ background: C.panel, borderRadius: R.lg, boxShadow: SH.card }} className="absolute left-0 right-0 top-full mt-1.5 z-20 p-1.5 max-h-56 overflow-y-auto">
-              {profiles.map((p) => (
+              {accountMembers.map((p) => (
                 <button key={p.id} type="button"
                   onClick={() => { setRequesterId(p.id); setCoRequesterIds((prev) => prev.filter((x) => x !== p.id)); setShowRequesterSelect(false); }}
                   style={{ background: requesterId === p.id ? C.subtle : "transparent" }}
@@ -1691,7 +2053,7 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
       {showRequesterPicker && (
         <div style={{ background: C.panel, borderRadius: R.md, boxShadow: SH.soft }} className="p-3 mt-1.5 flex flex-col gap-1.5">
           <div className="flex flex-wrap gap-1.5">
-            {profiles.filter((p) => p.id !== (taskType === "individual" ? requesterId : profile.id)).map((p) => (
+            {accountMembers.filter((p) => p.id !== (taskType === "individual" ? requesterId : profile.id)).map((p) => (
               <button key={p.id} type="button" onClick={() => toggleCoRequester(p.id)}
                 style={{ background: coRequesterIds.includes(p.id) ? C.ink : C.panel, boxShadow: coRequesterIds.includes(p.id) ? "none" : SH.soft, color: coRequesterIds.includes(p.id) ? C.paper : C.inkMedium, fontWeight: coRequesterIds.includes(p.id) ? 600 : 500 }}
                 className="h-[30px] px-3 rounded-full text-xs">{p.name}</button>
@@ -1703,43 +2065,68 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
     </div>
   );
 
-  const repeatField = usesDeadlineRules ? (
-    <div className="relative">
-      <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Se repite</label>
-      <button type="button" onClick={() => setShowRepeatMenu((v) => !v)}
-        style={{ background: C.paper, borderRadius: R.md }}
-        className="w-full h-[46px] px-3.5 mt-1.5 flex items-center justify-between text-sm outline-none">
-        <span>{REPEAT_MODES.find((m) => m.value === repeatMode)?.label}</span>
-        <ChevronDown size={15} style={{ color: C.gray, transform: showRepeatMenu ? "rotate(180deg)" : "none" }} />
-      </button>
-      {showRepeatMenu && (
-        <div style={{ background: C.panel, borderRadius: R.lg, boxShadow: SH.card }} className="absolute left-0 right-0 top-full mt-1.5 z-20 p-1.5">
-          {REPEAT_MODES.map((m) => (
-            <button key={m.value} type="button"
-              onClick={() => { setRepeatMode(m.value); setScheduling(m.value !== "none"); setShowRepeatMenu(false); }}
-              style={{ color: repeatMode === m.value ? C.signal : C.ink }}
-              className="w-full text-left px-3 py-2 text-sm rounded-md">{m.label}</button>
+  // "Así va a funcionar": resumen en palabras de cómo queda programado.
+  // Sale en la ventanita "Programar pendiente" y debajo del Deadline.
+  const subtaskWho = (row) => (taskType === "colaborativo" ? profiles.find((p) => p.id === row.assignedToId)?.name : assignedToProfile?.name) || "";
+  // subs = [{ title, who, n }] — n = días después del día en que sale.
+  const renderScheduleSummary = (sch, subs) => {
+    const start = scheduleStartISO(sch);
+    if (!sch || !start) return null;
+    return (
+      <div style={{ background: C.subtle, borderRadius: R.md }} className="px-3.5 py-3 text-[12.5px] leading-relaxed">
+        <div className="font-bold mb-1" style={{ color: C.ink }}>Así va a funcionar</div>
+        <ul className="flex flex-col gap-0.5" style={{ color: C.inkMedium }}>
+          <li>• Aparece <b>{recurrenceLabel(sch.mode, start)}</b>, empezando el {fmtLongDateISO(start)}.</li>
+          <li>• Deadline: <b>{scheduleOffsetSummary(sch.mode, sch.offset)}</b> (la primera vez: {fmtLongDateISO(scheduleDeadlineISO(sch))}).</li>
+          {(subs || []).map((sub, k) => (
+            <li key={k}>• Subtarea “{sub.title}”{sub.who ? ` (${sub.who})` : ""}: <b>{scheduleOffsetSummary(sch.mode, sub.n)}</b> (la primera vez: {fmtLongDateISO(scheduleOffsetISO(sch, sub.n))}).</li>
           ))}
-        </div>
+          <li>• El solicitante podrá verlo en <b>Mis solicitudes → Programados</b>.</li>
+          <li>• El asignado, en sus pendientes el día que estaba programado salir.</li>
+        </ul>
+      </div>
+    );
+  };
+
+  const urgencyField = (
+    <div><label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Urgencia</label>
+      <select value={urgency} onChange={(e) => setUrgency(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none">
+        {URGENCIES.map((u) => <option key={u.label} value={u.label}>{u.label}</option>)}
+      </select></div>
+  );
+
+  const deadlineField = (
+    <div><label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Deadline{taskType === "colaborativo" ? " *" : ""}</label>
+      {scheduling ? (
+        <button type="button" onClick={openSchedule} title="Cambiar programación"
+          style={{ background: C.paper, borderRadius: R.md }}
+          className="w-full px-3.5 py-2.5 text-sm mt-1.5 flex items-center gap-2 text-left">
+          <CalendarClock size={15} style={{ color: C.signal, flexShrink: 0 }} />
+          <span style={{ color: C.ink }}>{effectiveDeadline ? fmtLongDateISO(effectiveDeadline) : "—"}</span>
+          <span className="ml-auto text-[11px]" style={{ color: C.inkSoft }}>la primera vez</span>
+        </button>
+      ) : (
+        <input type="date" value={deadline} min={minGeneralDeadline} onChange={(e) => setDeadline(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none" />
       )}
+      {deadlineError && <p className="text-[11px] mt-1.5" style={{ color: C.urgent }}>{deadlineError}</p>}
     </div>
-  ) : null;
+  );
+  const generalDeadlineUrgencyField = <>{urgencyField}{deadlineField}</>;
 
-  const scheduledDateField = scheduling ? (
-    <div><label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Día programado</label>
-      <input type="date" value={scheduledDate} min={todayStr} onChange={(e) => setScheduledDate(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none" /></div>
-  ) : null;
+  // Subtareas del formulario ya programado, para el resumen de abajo.
+  const scheduledSubs = scheduling
+    ? subtaskRows.filter((r) => r.title.trim()).map((r) => ({ title: r.title.trim(), who: subtaskWho(r), n: r.deadline ? scheduleOffsetOfISO(schedule, r.deadline) : schedule.offset }))
+    : [];
 
-  const generalDeadlineUrgencyField = (
-    <div className="grid grid-cols-2 gap-3">
-      <div><label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Deadline{scheduling ? " general" : ""}</label>
-        <input type="date" value={deadline} min={minGeneralDeadline} onChange={(e) => setDeadline(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none" /></div>
-      <div><label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Urgencia</label>
-        <select value={urgency} onChange={(e) => setUrgency(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none">
-          {URGENCIES.map((u) => <option key={u.label} value={u.label}>{u.label}</option>)}
-        </select></div>
-      {deadlineError && <p className="col-span-2 text-[11px]" style={{ color: C.urgent }}>{deadlineError}</p>}
-    </div>
+  // Si está programado, el deadline de cada subtarea se elige en la
+  // ventanita "Programar" — aquí solo se muestra y al darle clic se abre.
+  const subtaskDeadlineInput = (row, i) => scheduling ? (
+    <button type="button" onClick={openSchedule} title="Cambiar en Programar pendiente" style={{ background: C.paper, borderRadius: R.md, color: C.inkMedium }} className="px-3 py-2 text-xs text-left flex items-center gap-1.5">
+      <CalendarClock size={12} style={{ color: C.signal, flexShrink: 0 }} />
+      {row.deadline ? fmtLongDateISO(row.deadline) : "Igual que el deadline"}
+    </button>
+  ) : (
+    <input type="date" value={row.deadline} min={baseDateStr} max={effectiveDeadline || undefined} onChange={(e) => updateSubtaskRow(i, "deadline", e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="px-3 py-2 text-xs outline-none" />
   );
 
   if (mode === "pendiente" && !accountChosen) {
@@ -1763,19 +2150,19 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
               className="flex items-center justify-center"><X size={17} /></button>
           </div>
           <div className="p-5">
-            <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Elige la cuenta de tu nuevo pendiente:</label>
+            <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Elige la cuenta (o cuentas) de tu nuevo pendiente:</label>
             <div className="flex flex-wrap gap-1.5 mt-2">
               {accounts.map((a) => (
-                <button key={a.id} type="button" onClick={() => setAccountId(a.id)}
-                  style={accountId === a.id ? { background: C.ink, color: C.paper, fontWeight: 600 } : { background: C.panel, color: C.inkMedium, boxShadow: SH.soft, fontWeight: 500 }}
+                <button key={a.id} type="button" onClick={() => toggleAccount(a.id)}
+                  style={accountIds.includes(a.id) ? { background: C.ink, color: C.paper, fontWeight: 600 } : { background: C.panel, color: C.inkMedium, boxShadow: SH.soft, fontWeight: 500 }}
                   className="h-9 px-3.5 rounded-full text-[13px]">{a.name}</button>
               ))}
             </div>
           </div>
           <div style={{ boxShadow: `inset 0 1px 0 ${C.hairline}` }} className="px-5 py-4 flex justify-end gap-2">
             <button onClick={onClose} style={{ color: C.inkMedium, background: C.subtle, borderRadius: R.pill }} className="px-5 py-2.5 text-sm font-semibold">Cancelar</button>
-            <button onClick={() => setAccountChosen(true)} disabled={!accountId}
-              style={{ background: C.ink, color: C.paper, opacity: accountId ? 1 : 0.5, borderRadius: R.pill }}
+            <button onClick={() => setAccountChosen(true)} disabled={accountIds.length === 0}
+              style={{ background: C.ink, color: C.paper, opacity: accountIds.length > 0 ? 1 : 0.5, borderRadius: R.pill }}
               className="px-5 py-2.5 text-sm font-semibold disabled:cursor-not-allowed">Continuar</button>
           </div>
         </div>
@@ -1888,6 +2275,60 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
                       style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-2 outline-none" />
                   )}
                 </div>
+
+                {taskType === "individual" && (
+                  <div>
+                    <div className="flex flex-col gap-2 mb-2">
+                      {subtaskRows.map((row, i) => (
+                        <div key={i} style={{ background: C.panel, borderRadius: R.md, boxShadow: SH.soft }} className="p-3 flex flex-col gap-1.5">
+                          <div className="flex gap-1.5">
+                            <input value={row.title} onChange={(e) => updateSubtaskRow(i, "title", e.target.value)} placeholder="Título de la subtarea" style={{ background: C.paper, borderRadius: R.md }} className="flex-1 px-3 py-2 text-xs outline-none" />
+                            <button type="button" onClick={() => removeSubtaskRow(i)}><X size={14} style={{ color: C.inkSoft }} /></button>
+                          </div>
+                          <textarea value={row.description} onChange={(e) => updateSubtaskRow(i, "description", e.target.value)} placeholder="Descripción (opcional)" rows={2} style={{ background: C.paper, borderRadius: R.md }} className="px-3 py-2 text-xs outline-none resize-y" />
+                          {subtaskDeadlineInput(row, i)}
+                        </div>
+                      ))}
+                    </div>
+                    <button type="button" onClick={addSubtaskRow} disabled={!assignedToId}
+                      style={{ borderRadius: R.md, boxShadow: `inset 0 0 0 1.5px ${C.hairline}`, color: C.inkSoft }}
+                      className="w-full h-12 flex items-center justify-center gap-1.5 text-sm font-medium disabled:opacity-40">
+                      <Plus size={15} /> Agregar subtarea
+                    </button>
+                  </div>
+                )}
+                {taskType === "colaborativo" && (
+                  <div>
+                    <div className="flex flex-col gap-2 mb-2">
+                      {subtaskRows.map((row, i) => (
+                        <div key={i} style={{ background: C.panel, borderRadius: R.md, boxShadow: SH.soft }} className="p-3 flex flex-col gap-1.5">
+                          <div className="flex gap-1.5">
+                            <input value={row.title} onChange={(e) => updateSubtaskRow(i, "title", e.target.value)} placeholder="Título de la subtarea" style={{ background: C.paper, borderRadius: R.md }} className="flex-1 px-3 py-2 text-xs outline-none" />
+                            <button type="button" onClick={() => removeSubtaskRow(i)}><X size={14} style={{ color: C.inkSoft }} /></button>
+                          </div>
+                          <textarea value={row.description} onChange={(e) => updateSubtaskRow(i, "description", e.target.value)} placeholder="Descripción (opcional)" rows={2} style={{ background: C.paper, borderRadius: R.md }} className="px-3 py-2 text-xs outline-none resize-y" />
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <select value={row.assignedToId} onChange={(e) => updateSubtaskRow(i, "assignedToId", e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="px-3 py-2 text-xs outline-none">
+                              <option value="">Asignar a...</option>
+                              {profiles.filter((p) => teamMemberIds.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                            </select>
+                            {subtaskDeadlineInput(row, i)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                    <button type="button" onClick={addSubtaskRow} disabled={teamMemberIds.length === 0}
+                      style={{ borderRadius: R.md, boxShadow: `inset 0 0 0 1.5px ${C.hairline}`, color: C.inkSoft }}
+                      className="w-full h-12 flex items-center justify-center gap-1.5 text-sm font-medium disabled:opacity-40">
+                      <Plus size={15} /> Agregar subtarea
+                    </button>
+                    {missingSubtaskCoverage && (
+                      <p className="text-[11px] mt-1.5" style={{ color: C.urgent }}>
+                        Falta asignar subtarea a: {teamMemberIds.filter((id) => !subtaskRows.some((r) => r.assignedToId === id && r.title.trim())).map((id) => profiles.find((p) => p.id === id)?.name).filter(Boolean).join(", ")}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-col gap-4">
@@ -1923,30 +2364,9 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
                     </div>
 
                     {solicitaField}
-                    {repeatField}
-                    {scheduledDateField}
-                    {generalDeadlineUrgencyField}
-
-                    <div>
-                      <div className="flex flex-col gap-2 mb-2">
-                        {subtaskRows.map((row, i) => (
-                          <div key={i} style={{ background: C.panel, borderRadius: R.md, boxShadow: SH.soft }} className="p-3 flex flex-col gap-1.5">
-                            <div className="flex gap-1.5">
-                              <input value={row.title} onChange={(e) => updateSubtaskRow(i, "title", e.target.value)} placeholder="Título de la subtarea" style={{ background: C.paper, borderRadius: R.md }} className="flex-1 px-3 py-2 text-xs outline-none" />
-                              <button type="button" onClick={() => removeSubtaskRow(i)}><X size={14} style={{ color: C.inkSoft }} /></button>
-                            </div>
-                            <textarea value={row.description} onChange={(e) => updateSubtaskRow(i, "description", e.target.value)} placeholder="Descripción (opcional)" rows={2} style={{ background: C.paper, borderRadius: R.md }} className="px-3 py-2 text-xs outline-none resize-y" />
-                            <input type="date" value={row.deadline} min={baseDateStr} max={deadline || undefined} onChange={(e) => updateSubtaskRow(i, "deadline", e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="px-3 py-2 text-xs outline-none" />
-                          </div>
-                        ))}
-                      </div>
-                      <button type="button" onClick={addSubtaskRow} disabled={!assignedToId}
-                        style={{ borderRadius: R.md, boxShadow: `inset 0 0 0 1.5px ${C.hairline}`, color: C.inkSoft }}
-                        className="w-full h-12 flex items-center justify-center gap-1.5 text-sm font-medium disabled:opacity-40">
-                        <Plus size={15} /> Agregar subtarea
-                      </button>
-                      {subtaskRows.length === 0 && <p className="text-[11px] mt-1.5" style={{ color: C.inkSoft }}>Sin subtarea con deadline propio, hereda el deadline general de arriba. Se asignarán a {assignedToId ? (individualAssignable.find((p) => p.id === assignedToId)?.name || "la persona asignada") : "la persona que asignes"}.</p>}
-                    </div>
+                    {urgencyField}
+                    {deadlineField}
+                    {scheduling && renderScheduleSummary(schedule, scheduledSubs)}
                   </>
                 )}
 
@@ -1954,12 +2374,10 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
 
                 {taskType === "colaborativo" && (
                   <>
-                    {solicitaField}
-
                     <div>
                       <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Equipo de trabajo</label>
                       <div className="flex flex-wrap gap-1.5 mt-1.5">
-                        {profiles.map((p) => (
+                        {accountMembers.map((p) => (
                           <button key={p.id} type="button" onClick={() => toggleTeamMember(p.id)}
                             style={{ background: teamMemberIds.includes(p.id) ? C.ink : C.panel, boxShadow: teamMemberIds.includes(p.id) ? "none" : SH.soft, color: teamMemberIds.includes(p.id) ? C.paper : C.inkMedium, fontWeight: teamMemberIds.includes(p.id) ? 600 : 500 }}
                             className="h-[30px] px-3 rounded-full text-xs">{p.name}</button>
@@ -1968,41 +2386,10 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
                       {teamMemberIds.length < 2 && <p className="text-[11px] mt-1.5" style={{ color: C.urgent }}>Selecciona al menos 2 personas del equipo.</p>}
                     </div>
 
-                    {repeatField}
-                    {scheduledDateField}
-                    {generalDeadlineUrgencyField}
-
-                    <div>
-                      <div className="flex flex-col gap-2 mb-2">
-                        {subtaskRows.map((row, i) => (
-                          <div key={i} style={{ background: C.panel, borderRadius: R.md, boxShadow: SH.soft }} className="p-3 flex flex-col gap-1.5">
-                            <div className="flex gap-1.5">
-                              <input value={row.title} onChange={(e) => updateSubtaskRow(i, "title", e.target.value)} placeholder="Título de la subtarea" style={{ background: C.paper, borderRadius: R.md }} className="flex-1 px-3 py-2 text-xs outline-none" />
-                              <button type="button" onClick={() => removeSubtaskRow(i)}><X size={14} style={{ color: C.inkSoft }} /></button>
-                            </div>
-                            <textarea value={row.description} onChange={(e) => updateSubtaskRow(i, "description", e.target.value)} placeholder="Descripción (opcional)" rows={2} style={{ background: C.paper, borderRadius: R.md }} className="px-3 py-2 text-xs outline-none resize-y" />
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <select value={row.assignedToId} onChange={(e) => updateSubtaskRow(i, "assignedToId", e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="px-3 py-2 text-xs outline-none">
-                                <option value="">Asignar a...</option>
-                                {profiles.filter((p) => teamMemberIds.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                              </select>
-                              <input type="date" value={row.deadline} min={baseDateStr} max={deadline || undefined} onChange={(e) => updateSubtaskRow(i, "deadline", e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="px-3 py-2 text-xs outline-none" />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                      <button type="button" onClick={addSubtaskRow} disabled={teamMemberIds.length === 0}
-                        style={{ borderRadius: R.md, boxShadow: `inset 0 0 0 1.5px ${C.hairline}`, color: C.inkSoft }}
-                        className="w-full h-12 flex items-center justify-center gap-1.5 text-sm font-medium disabled:opacity-40">
-                        <Plus size={15} /> Agregar subtarea
-                      </button>
-                      {subtaskRows.length === 0 && <p className="text-[11px] mt-1.5" style={{ color: C.inkSoft }}>Sin subtarea con deadline propio, hereda el deadline general de arriba.</p>}
-                      {missingSubtaskCoverage && (
-                        <p className="text-[11px] mt-1.5" style={{ color: C.urgent }}>
-                          Falta asignar subtarea a: {teamMemberIds.filter((id) => !subtaskRows.some((r) => r.assignedToId === id && r.title.trim())).map((id) => profiles.find((p) => p.id === id)?.name).filter(Boolean).join(", ")}
-                        </p>
-                      )}
-                    </div>
+                    {solicitaField}
+                    {urgencyField}
+                    {deadlineField}
+                    {scheduling && renderScheduleSummary(schedule, scheduledSubs)}
                   </>
                 )}
               </div>
@@ -2010,15 +2397,121 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
           </div>
         )}
 
-        <div style={{ boxShadow: `inset 0 1px 0 ${C.hairline}` }} className="px-5 py-4 flex justify-end gap-2">
+        <div style={{ boxShadow: `inset 0 1px 0 ${C.hairline}` }} className="px-5 py-4 flex justify-end items-center gap-2">
           <button onClick={onClose} style={{ color: C.inkMedium, background: C.subtle, borderRadius: R.pill }} className="px-5 py-2.5 text-sm font-semibold">Cancelar</button>
           {mode === "popup" && isAdmin ? (
             <button onClick={() => setShowPopupConfirm(true)} disabled={!popupTitle.trim() || popupSaving || !!popupImageError} style={{ background: C.ink, color: C.paper, opacity: popupSaving ? 0.6 : 1, borderRadius: R.pill }} className="px-5 py-2.5 text-sm font-semibold disabled:cursor-not-allowed">¿Listo?</button>
           ) : (
-            <button onClick={handleCreateClick} disabled={usesDeadlineRules && !!deadlineError} style={{ background: C.ink, color: C.paper, opacity: usesDeadlineRules && deadlineError ? 0.5 : 1, borderRadius: R.pill }} className="px-5 py-2.5 text-sm font-semibold disabled:cursor-not-allowed">Crear pendiente</button>
+            <button onClick={handleCreateClick} disabled={usesDeadlineRules && !!deadlineError} style={{ background: C.ink, color: C.paper, opacity: usesDeadlineRules && deadlineError ? 0.5 : 1, borderRadius: R.pill }} className="px-5 py-2.5 text-sm font-semibold disabled:cursor-not-allowed">Crear</button>
+          )}
+          {!(mode === "popup" && isAdmin) && usesDeadlineRules && (
+            <div className="relative group">
+              <button type="button" onClick={openSchedule} aria-label="Programar pendiente"
+                style={scheduling ? { background: C.ink, color: C.paper } : { background: C.subtle, color: C.inkMedium }}
+                className="w-10 h-10 rounded-full flex items-center justify-center">
+                <Clock size={17} />
+              </button>
+              <span style={{ background: C.ink, color: C.paper, borderRadius: R.md }}
+                className="pointer-events-none absolute bottom-full right-0 mb-2 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity">
+                {scheduling ? "Cambiar programación" : "Programar pendiente"}
+              </span>
+            </div>
           )}
         </div>
       </div>
+      {scheduleDraft && (() => {
+        const d = scheduleDraft;
+        const maxOffset = d.mode === "weekly" ? WEEKLY_MAX_OFFSET : MONTHLY_MAX_OFFSET;
+        const ready = d.mode === "weekly" ? !!d.weekday : !!d.date && d.date >= todayStr;
+        const setD = (patch) => setScheduleDraft((prev) => ({ ...prev, ...patch }));
+        const lbl = "text-[11.5px] font-bold tracking-[0.09em]";
+        const start = scheduleStartISO(d);
+        // Una subtarea nunca puede vencer después del deadline general.
+        const subOff = (idx) => Math.min(d.subOffsets?.[idx] ?? d.offset, d.offset || 0);
+        const draftSubs = subtaskRows.map((r, idx) => ({ r, idx })).filter(({ r }) => r.title.trim());
+        const setSubOff = (idx, n) => setScheduleDraft((prev) => ({ ...prev, subOffsets: { ...(prev.subOffsets || {}), [idx]: n } }));
+        // Semanal: menú de días hábiles. Mensual: calendario del día en que sale hasta `max` días naturales después.
+        const offsetPicker = (value, onChange, max) => d.mode === "weekly" ? (
+          <select value={value} onChange={(e) => onChange(Number(e.target.value))} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none">
+            {Array.from({ length: max + 1 }, (_, n) => <option key={n} value={n}>{scheduleOffsetOption(n)}</option>)}
+          </select>
+        ) : (
+          <input type="date" disabled={!start} value={start ? addDaysISO(start, value) : ""} min={start || undefined} max={start ? addDaysISO(start, max) : undefined}
+            onChange={(e) => { if (!e.target.value || !start) return; onChange(Math.max(0, Math.min(max, daysBetweenISO(start, e.target.value)))); }}
+            style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none disabled:opacity-50" />
+        );
+        return (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" style={{ background: "rgba(27,30,36,0.6)" }} onClick={() => setScheduleDraft(null)}>
+            <div style={{ background: C.panel, borderRadius: R.xl, boxShadow: SH.card }} className="w-full max-w-sm p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+              <div className="flex items-center justify-between">
+                <h3 style={{ color: C.ink, fontFamily: FONT_SERIF, fontSize: 20, fontWeight: 500 }}>Programar pendiente</h3>
+                <button onClick={() => setScheduleDraft(null)} style={{ width: 30, height: 30, borderRadius: R.pill, background: C.subtle, color: C.inkMedium }} className="flex items-center justify-center"><X size={15} /></button>
+              </div>
+
+              <div style={{ background: C.subtle, borderRadius: R.pill }} className="flex gap-1 p-1">
+                {[["weekly", "Programar semanalmente"], ["monthly", "Programar mensualmente"]].map(([key, label]) => (
+                  <button key={key} type="button" onClick={() => setD({ mode: key, offset: Math.min(d.offset || 0, key === "weekly" ? WEEKLY_MAX_OFFSET : MONTHLY_MAX_OFFSET) })}
+                    style={d.mode === key ? { background: C.panel, boxShadow: "0 1px 3px rgba(27,30,36,0.10)", color: C.ink, fontWeight: 700 } : { color: C.inkSoft, fontWeight: 600 }}
+                    className="flex-1 h-9 rounded-full text-[12px]">{label}</button>
+                ))}
+              </div>
+
+              {d.mode === "weekly" ? (
+                <div><label className={lbl} style={{ color: C.inkSoft }}>¿Qué día sale?</label>
+                  <div className="flex gap-1.5 mt-1.5">
+                    {SCHEDULE_WEEKDAYS.map(([wd, name]) => (
+                      <button key={wd} type="button" onClick={() => setD({ weekday: wd })}
+                        style={d.weekday === wd ? { background: C.ink, color: C.paper, fontWeight: 600 } : { background: C.panel, color: C.inkMedium, boxShadow: SH.soft, fontWeight: 500 }}
+                        className="flex-1 h-9 rounded-full text-[13px]">{name}</button>
+                    ))}
+                  </div></div>
+              ) : (
+                <div><label className={lbl} style={{ color: C.inkSoft }}>¿Qué día sale la primera vez?</label>
+                  <input type="date" value={d.date || ""} min={todayStr} onChange={(e) => setD({ date: e.target.value })} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none" />
+                  {d.date && <p className="text-[11px] mt-1.5" style={{ color: C.inkSoft }}>Se repetirá {recurrenceLabel("monthly", d.date)}.</p>}
+                </div>
+              )}
+
+              <div><label className={lbl} style={{ color: C.inkSoft }}>Deadline</label>
+                {offsetPicker(d.offset || 0, (n) => setD({ offset: n }), maxOffset)}
+                <p className="text-[11px] mt-1.5" style={{ color: C.inkSoft }}>
+                  {d.mode === "weekly" ? "Solo cuenta días hábiles (lun a vie)." : start ? "Desde el mismo día hasta 27 días después." : "Primero elige el día en que sale."}
+                </p>
+              </div>
+
+              {draftSubs.length > 0 && (
+                <div className="flex flex-col gap-3">
+                  <label className={lbl} style={{ color: C.inkSoft }}>Deadline de las subtareas</label>
+                  {draftSubs.map(({ r, idx }) => (
+                    <div key={idx}>
+                      <div className="text-[12.5px] font-semibold" style={{ color: C.ink }}>{r.title.trim()}{subtaskWho(r) ? <span style={{ color: C.inkSoft, fontWeight: 500 }}> · {subtaskWho(r)}</span> : null}</div>
+                      {offsetPicker(subOff(idx), (n) => setSubOff(idx, n), d.offset || 0)}
+                    </div>
+                  ))}
+                  <p className="text-[11px] -mt-1" style={{ color: C.inkSoft }}>No pueden vencer después del deadline general.</p>
+                </div>
+              )}
+
+              {ready && renderScheduleSummary(d, draftSubs.map(({ r, idx }) => ({ title: r.title.trim(), who: subtaskWho(r), n: subOff(idx) })))}
+
+              <div className="flex items-center gap-2">
+                {scheduling && (
+                  <button type="button" onClick={() => { setSchedule(null); setScheduleDraft(null); setSubtaskRows((rows) => rows.map((r) => ({ ...r, deadline: "" }))); }} style={{ color: C.urgent }} className="text-xs font-semibold mr-auto">Quitar programación</button>
+                )}
+                <button type="button" onClick={() => setScheduleDraft(null)} style={{ color: C.inkMedium, background: C.subtle, borderRadius: R.pill }} className="ml-auto px-4 py-2 text-sm font-semibold">Cancelar</button>
+                <button type="button" disabled={!ready} onClick={() => {
+                    const { subOffsets, ...sch } = d;
+                    setSchedule(sch);
+                    setSubtaskRows((rows) => rows.map((r, idx) => r.title.trim() ? { ...r, deadline: scheduleOffsetISO(sch, subOff(idx)) } : r));
+                    setScheduleDraft(null);
+                  }}
+                  style={{ background: C.ink, color: C.paper, opacity: ready ? 1 : 0.5, borderRadius: R.pill }}
+                  className="px-4 py-2 text-sm font-semibold disabled:cursor-not-allowed">Listo</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
       {showSubtaskRule && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" style={{ background: "rgba(27,30,36,0.6)" }} onClick={() => setShowSubtaskRule(false)}>
           <div style={{ background: C.paper, borderRadius: R.xl, boxShadow: SH.card }} className="max-w-xs p-5" onClick={(e) => e.stopPropagation()}>
@@ -2041,6 +2534,517 @@ function NewTaskForm({ onClose, onCreate, onCreatePopup, profiles, profile, isAd
     </div>
   );
 }
+
+// ───────────────────────── CHANGES.md #35: Eventos ─────────────────────────
+// Un tipo de pendiente aparte (tabla "events", no "tasks") para juntas,
+// sesiones de fotos, cobertura, etc. No tiene solicitante (le aparece a todo
+// su Equipo de trabajo en "Asignados"), ni urgencia/estado editables a mano
+// (se mueven solos según la fecha), ni subtareas ni recordatorios de
+// "avísame". Vive junto al resto de pendientes, pero con su propio ciclo de
+// vida: No iniciada → En progreso → Finalizada (con resumen opcional en
+// PDF), y se autoelimina poco después de finalizarse o si se vence sin
+// finalizar (ver app/api/events-lifecycle/route.js).
+const EVENT_CATEGORIES = ["Junta", "Sesión de Fotos", "Cobertura"];
+
+function eventDateTime(e) {
+  return new Date(`${e.event_date}T${(e.start_time || "00:00:00").slice(0, 8)}`);
+}
+function eventEndDateTime(e) {
+  if (!e.end_time) return null;
+  return new Date(`${e.event_date}T${e.end_time.slice(0, 8)}`);
+}
+// "El evento" es masculino — mismas 3 palabras que usan los pendientes
+// (No iniciado/En progreso/Finalizado), para poder reusar el filtro de
+// Estado sobre los eventos sin necesitar un mapeo aparte.
+function eventStatus(e) {
+  if (e.finalized_at) return "Finalizado";
+  return new Date() < eventDateTime(e) ? "No iniciado" : "En progreso";
+}
+// Pasó la hora (de fin, o de inicio si no tiene fin): en la tarjeta y el
+// desglose se habilitan los botones de Finalizar / Posponer.
+function eventIsDue(e) {
+  if (e.finalized_at) return false;
+  const end = eventEndDateTime(e) || eventDateTime(e);
+  return new Date() > end;
+}
+// Sin urgencia que se pueda tocar a mano — sube sola según qué tan cerca
+// está la fecha, con las mismas 4 etiquetas que ya usan los pendientes
+// (para que el filtro de Urgencia los pueda ordenar, ver sortMyEvents).
+const EVENT_URGENCY_ORDER = ["Urgente", "Alta", "Media", "Baja"];
+function eventUrgencyLabel(e) {
+  const days = Math.ceil((eventDateTime(e) - new Date()) / 86400000);
+  if (days <= 1) return "Urgente";
+  if (days <= 3) return "Alta";
+  if (days <= 6) return "Media";
+  return "Baja";
+}
+function eventUrgencyColor(e) {
+  if (e.finalized_at) return C.gray;
+  return (URGENCIES.find((u) => u.label === eventUrgencyLabel(e)) || {}).color || C.signal;
+}
+// Ordena (nunca filtra/oculta) los eventos según el filtro activo del
+// dashboard — igual noción que usan los pendientes, pero sin dividirlos en
+// secciones: los que mejor calzan con el filtro quedan arriba, el resto
+// sigue abajo, visible siempre.
+function sortMyEvents(list, filter) {
+  const matchBucket = (e) => {
+    if (filter.type === "Categoria" && filter.value) return e.category === filter.value ? 0 : 1;
+    if (filter.type === "Estado" && filter.value) return eventStatus(e) === filter.value ? 0 : 1;
+    if (filter.type === "Urgencia" && filter.value) return eventUrgencyLabel(e) === filter.value ? 0 : 1;
+    return 0;
+  };
+  const rank = (e) => {
+    if (filter.type === "Estado" && filter.order) {
+      const order = filter.order === "asc" ? [...STATUS_GROUP_ORDER].reverse() : STATUS_GROUP_ORDER;
+      return order.indexOf(eventStatus(e));
+    }
+    if (filter.type === "Urgencia" && filter.order) {
+      const order = filter.order === "asc" ? [...EVENT_URGENCY_ORDER].reverse() : EVENT_URGENCY_ORDER;
+      return order.indexOf(eventUrgencyLabel(e));
+    }
+    if (filter.type === "Deadline" && filter.order) {
+      const t = eventDateTime(e).getTime();
+      return filter.order === "asc" ? t : -t;
+    }
+    return eventDateTime(e).getTime();
+  };
+  return [...list].sort((a, b) => {
+    const diff = matchBucket(a) - matchBucket(b);
+    return diff !== 0 ? diff : rank(a) - rank(b);
+  });
+}
+function fmtEventDate(d) {
+  return d ? new Date(d + "T00:00:00").toLocaleDateString("es-MX", { day: "2-digit", month: "short" }) : "—";
+}
+function fmtEventTime(t) {
+  if (!t) return "";
+  const [h, m] = t.split(":");
+  const hh = ((+h + 11) % 12) + 1;
+  return `${hh}:${m} ${+h < 12 ? "am" : "pm"}`;
+}
+
+function NewEventForm({ onClose, onCreate, profiles, profile, accounts }) {
+  const [accountIds, setAccountIds] = useState([]);
+  const [accountChosen, setAccountChosen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [category, setCategory] = useState("Junta");
+  const [customCategory, setCustomCategory] = useState("");
+  const [description, setDescription] = useState("");
+  const [teamMemberIds, setTeamMemberIds] = useState([]);
+  const [eventDate, setEventDate] = useState("");
+  const [startTime, setStartTime] = useState("");
+  const [endTime, setEndTime] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const toggleAccount = (id) => setAccountIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  const toggleTeam = (id) => setTeamMemberIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  // Mismo criterio que al crear un pendiente: el equipo solo ofrece gente de
+  // la(s) cuenta(s) elegida(s).
+  const accountMembers = accountIds.length > 0
+    ? profiles.filter((p) => p.id === profile.id || (p.account_ids || []).some((id) => accountIds.includes(id)))
+    : profiles;
+  const finalCategory = category === "Otra" ? customCategory.trim() : category;
+  const canSubmit = title.trim() && eventDate && startTime && finalCategory;
+
+  const submit = async () => {
+    if (!canSubmit || saving) return;
+    setSaving(true);
+    await onCreate({
+      title: title.trim(), description: description.trim(), category: finalCategory, accountIds,
+      teamMemberIds: Array.from(new Set([profile.id, ...teamMemberIds])),
+      eventDate, startTime, endTime: endTime || null,
+    });
+    setSaving(false);
+  };
+
+  if (!accountChosen) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(27,30,36,0.55)" }}>
+        <div style={{ background: C.panel, borderRadius: R.xxl, boxShadow: SH.card }} className="w-full max-w-sm">
+          <div style={{ boxShadow: `inset 0 -1px 0 ${C.hairline}` }} className="px-5 py-4 flex items-center justify-between">
+            <h2 style={{ color: C.ink, fontFamily: FONT_SERIF, fontSize: 23, fontWeight: 500 }}>Nuevo evento</h2>
+            <button onClick={onClose} style={{ width: 34, height: 34, borderRadius: R.pill, background: C.subtle, color: C.inkMedium }} className="flex items-center justify-center"><X size={17} /></button>
+          </div>
+          <div className="p-5">
+            <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Elige la cuenta (o cuentas) de tu evento:</label>
+            <div className="flex flex-wrap gap-1.5 mt-2">
+              {accounts.map((a) => (
+                <button key={a.id} type="button" onClick={() => toggleAccount(a.id)}
+                  style={accountIds.includes(a.id) ? { background: C.ink, color: C.paper, fontWeight: 600 } : { background: C.panel, color: C.inkMedium, boxShadow: SH.soft, fontWeight: 500 }}
+                  className="h-9 px-3.5 rounded-full text-[13px]">{a.name}</button>
+              ))}
+            </div>
+          </div>
+          <div style={{ boxShadow: `inset 0 1px 0 ${C.hairline}` }} className="px-5 py-4 flex justify-end gap-2">
+            <button onClick={onClose} style={{ color: C.inkMedium, background: C.subtle, borderRadius: R.pill }} className="px-5 py-2.5 text-sm font-semibold">Cancelar</button>
+            <button onClick={() => setAccountChosen(true)} disabled={accountIds.length === 0}
+              style={{ background: C.ink, color: C.paper, opacity: accountIds.length > 0 ? 1 : 0.5, borderRadius: R.pill }}
+              className="px-5 py-2.5 text-sm font-semibold disabled:cursor-not-allowed">Continuar</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: "rgba(27,30,36,0.55)" }}>
+      <div style={{ background: C.panel, borderRadius: R.xxl, boxShadow: SH.card }} className="w-full max-w-lg max-h-[90vh] overflow-y-auto">
+        <div style={{ boxShadow: `inset 0 -1px 0 ${C.hairline}` }} className="px-5 py-4 flex items-center justify-between">
+          <h2 style={{ color: C.ink, fontFamily: FONT_SERIF, fontSize: 23, fontWeight: 500 }}>Nuevo evento</h2>
+          <button onClick={onClose} style={{ width: 34, height: 34, borderRadius: R.pill, background: C.subtle, color: C.inkMedium }} className="flex items-center justify-center"><X size={17} /></button>
+        </div>
+        <div className="p-5 flex flex-col gap-4">
+          <div>
+            <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Título</label>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none" />
+          </div>
+          <div>
+            <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Categoría</label>
+            <div className="flex flex-wrap gap-1.5 mt-1.5">
+              {[...EVENT_CATEGORIES, "Otra"].map((c) => (
+                <button key={c} type="button" onClick={() => setCategory(c)}
+                  style={category === c ? { background: C.ink, color: C.paper, fontWeight: 600 } : { background: C.subtle, color: C.inkMedium, fontWeight: 500 }}
+                  className="h-8 px-3 rounded-full text-[12.5px]">{c}</button>
+              ))}
+            </div>
+            {category === "Otra" && (
+              <input value={customCategory} onChange={(e) => setCustomCategory(e.target.value)} placeholder="Escribe la categoría..." style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-2 outline-none" />
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Fecha</label>
+              <input type="date" value={eventDate} min={todayISO()} onChange={(e) => setEventDate(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none" />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>De</label>
+                <input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-2 py-2.5 text-sm mt-1.5 outline-none" />
+              </div>
+              <div>
+                <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>A</label>
+                <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-2 py-2.5 text-sm mt-1.5 outline-none" />
+              </div>
+            </div>
+          </div>
+          <div>
+            <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Equipo de trabajo</label>
+            <div style={{ borderColor: C.hairline, borderRadius: 14 }} className="border mt-1.5 max-h-40 overflow-y-auto">
+              {accountMembers.map((p) => (
+                <label key={p.id} className="flex items-center gap-2 px-3 py-2 text-sm" style={{ color: C.ink }}>
+                  <input type="checkbox" checked={p.id === profile.id || teamMemberIds.includes(p.id)} disabled={p.id === profile.id} onChange={() => toggleTeam(p.id)} />
+                  {p.name}{p.id === profile.id ? " (tú)" : ""}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div>
+            <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Descripción</label>
+            <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={4} placeholder="Escribe aquí... los links quedan clicables" style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none resize-none" />
+          </div>
+        </div>
+        <div style={{ boxShadow: `inset 0 1px 0 ${C.hairline}` }} className="px-5 py-4 flex justify-end gap-2">
+          <button onClick={onClose} style={{ color: C.inkMedium, background: C.subtle, borderRadius: R.pill }} className="px-5 py-2.5 text-sm font-semibold">Cancelar</button>
+          <button onClick={submit} disabled={!canSubmit || saving} style={{ background: C.ink, color: C.paper, opacity: canSubmit ? 1 : 0.5, borderRadius: R.pill }} className="px-5 py-2.5 text-sm font-semibold disabled:cursor-not-allowed">{saving ? "Creando..." : "Crear evento"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Usado al escribir el resumen mientras el evento está en progreso ("draft":
+// Omitir / Descargar / Guardar borrador) y al darle Finalizar una vez que ya
+// pasó la hora ("finalize": Omitir / Descargar y finalizar).
+function EventSummaryModal({ event, mode, onClose, onFinalize, onSaveDraft }) {
+  const [text, setText] = useState(event.summary || "");
+
+  const downloadSummary = () => {
+    downloadEventSummaryPdf({ event, summary: text, filename: `${event.title.replace(/[^a-z0-9]/gi, "_")}_resumen.pdf` });
+  };
+
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center p-4" style={{ background: "rgba(27,30,36,0.55)" }} onClick={onClose}>
+      <div style={{ background: C.panel, borderRadius: R.xxl, boxShadow: SH.card }} className="w-full max-w-md" onClick={(e) => e.stopPropagation()}>
+        <div style={{ boxShadow: `inset 0 -1px 0 ${C.hairline}` }} className="px-5 py-4">
+          <h2 style={{ color: C.ink, fontFamily: FONT_SERIF, fontSize: 20 }}>{mode === "finalize" ? "¿Quiere escribir un resumen?" : "Escribir resumen"}</h2>
+        </div>
+        <div className="p-5">
+          <textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={6} placeholder="¿Qué pasó en este evento?" style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-3 text-sm outline-none resize-none" />
+        </div>
+        <div style={{ boxShadow: `inset 0 1px 0 ${C.hairline}` }} className="px-5 py-4 flex flex-wrap justify-end gap-2">
+          <button onClick={onClose} style={{ color: C.inkMedium, background: C.subtle, borderRadius: R.pill }} className="px-4 py-2.5 text-sm font-semibold">Omitir</button>
+          {mode === "draft" && (
+            <>
+              <button onClick={downloadSummary} style={{ color: C.inkMedium, background: C.subtle, borderRadius: R.pill }} className="px-4 py-2.5 text-sm font-semibold">Descargar</button>
+              <button onClick={() => { onSaveDraft(text); onClose(); }} style={{ background: C.ink, color: C.paper, borderRadius: R.pill }} className="px-4 py-2.5 text-sm font-semibold">Guardar borrador</button>
+            </>
+          )}
+          {mode === "finalize" && (
+            <button onClick={() => { downloadSummary(); onFinalize(text); }} style={{ background: C.ink, color: C.paper, borderRadius: R.pill }} className="px-4 py-2.5 text-sm font-semibold">Descargar y finalizar</button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Tarjeta del evento en la lista — como TaskRow, pero con Equipo en vez de
+// Solicita/Asignado, y Finalizar/Posponer aparecen aquí mismo en cuanto pasa
+// la hora (en los pendientes esas acciones viven en el desglose; aquí no).
+function EventRow({ event, profiles, onOpen, onPostpone, onFinalize }) {
+  const [postponing, setPostponing] = useState(false);
+  const [newDate, setNewDate] = useState(event.event_date);
+  const [newStart, setNewStart] = useState(event.start_time?.slice(0, 5) || "");
+  const [newEnd, setNewEnd] = useState(event.end_time?.slice(0, 5) || "");
+  const [comment, setComment] = useState("");
+  const [showSummary, setShowSummary] = useState(false);
+
+  const status = eventStatus(event);
+  const due = eventIsDue(event);
+  const color = eventUrgencyColor(event);
+  const teamNames = profiles.filter((p) => (event.team_member_ids || []).includes(p.id)).map((p) => p.name);
+
+  const submitPostpone = () => {
+    if (!comment.trim() || !newDate || !newStart) return;
+    onPostpone(event, { event_date: newDate, start_time: newStart, end_time: newEnd || null }, comment.trim());
+    setPostponing(false); setComment("");
+  };
+
+  return (
+    <div style={{ borderRadius: R.lg, background: C.panel, boxShadow: SH.card }} className="w-full p-[14px] flex flex-col gap-2.5">
+      <button onClick={onOpen} className="w-full text-left flex gap-3">
+        <div style={{ width: 38, height: 38, borderRadius: 13, background: C.subtle, color: C.inkSoft }} className="flex items-center justify-center flex-shrink-0">
+          <CalendarClock size={19} />
+        </div>
+        <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span style={{ background: C.subtle, color: "#6F747E" }} className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full">{event.category || "Evento"}</span>
+            <span style={{ background: C.signalSoft, color: C.signal }} className="text-[10.5px] font-semibold px-2 py-0.5 rounded-full">{status}</span>
+          </div>
+          <span style={{ color: C.ink, fontSize: 15 }} className="font-semibold">{event.title}</span>
+          <span style={{ color: C.inkSoft }} className="text-[13px] truncate">Equipo: {teamNames.join(", ") || "—"}</span>
+        </div>
+        <div className="flex flex-col items-end gap-1 flex-shrink-0">
+          <span style={{ width: 9, height: 9, borderRadius: R.pill, background: color }} />
+          <span style={{ color: C.inkSoft, fontSize: 11.5 }}>{fmtEventDate(event.event_date)}</span>
+          <span style={{ color: C.inkMedium, fontSize: 11.5, fontWeight: 600 }}>{fmtEventTime(event.start_time)}</span>
+        </div>
+      </button>
+
+      {due && !postponing && (
+        <div className="flex gap-2">
+          <button onClick={() => setShowSummary(true)} style={{ background: C.ink, color: C.paper, borderRadius: R.pill }} className="flex-1 h-9 text-xs font-semibold">Finalizar</button>
+          <button onClick={() => setPostponing(true)} style={{ background: C.subtle, color: C.inkMedium, borderRadius: R.pill }} className="flex-1 h-9 text-xs font-semibold">Posponer</button>
+        </div>
+      )}
+      {postponing && (
+        <div className="flex flex-col gap-2 pt-2" style={{ borderTop: `1px solid ${C.hairline}` }}>
+          <div className="flex gap-2">
+            <input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="flex-1 px-2.5 py-2 text-xs outline-none" />
+            <input type="time" value={newStart} onChange={(e) => setNewStart(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-24 px-2.5 py-2 text-xs outline-none" />
+            <input type="time" value={newEnd} onChange={(e) => setNewEnd(e.target.value)} style={{ background: C.paper, borderRadius: R.md }} className="w-24 px-2.5 py-2 text-xs outline-none" />
+          </div>
+          <textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Motivo de posponer..." rows={2} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-2.5 py-2 text-xs outline-none resize-none" />
+          <div className="flex gap-2">
+            <button onClick={() => setPostponing(false)} style={{ background: C.subtle, color: C.inkMedium, borderRadius: R.pill }} className="flex-1 h-9 text-xs font-semibold">Cancelar</button>
+            <button onClick={submitPostpone} disabled={!comment.trim()} style={{ background: C.ink, color: C.paper, borderRadius: R.pill, opacity: comment.trim() ? 1 : 0.5 }} className="flex-1 h-9 text-xs font-semibold disabled:cursor-not-allowed">Confirmar</button>
+          </div>
+        </div>
+      )}
+
+      {showSummary && (
+        <EventSummaryModal event={event} mode="finalize" onClose={() => setShowSummary(false)} onFinalize={(text) => { onFinalize(event, text); setShowSummary(false); }} />
+      )}
+    </div>
+  );
+}
+
+// Desglose del evento — como TaskDetail, pero sin Solicita/delegar/
+// subtareas/recordatorios; en su lugar: Equipo, Fecha y Hora (editable con
+// el mismo sistema de "deja un comentario con el motivo" que ya usan los
+// pendientes), Estado automático, y "Confirmar de enterado".
+function EventDetail({ event, onClose, onUpdate, onDelete, onConfirm, onPostpone, onFinalize, onSaveDraft, profiles, profile, autoOpenSummary }) {
+  const [comments, setComments] = useState([]);
+  const [history, setHistory] = useState([]);
+  const [comment, setComment] = useState("");
+  const [showHistory, setShowHistory] = useState(false);
+  const [pendingDateTime, setPendingDateTime] = useState(null);
+  const [dateComment, setDateComment] = useState("");
+  // autoOpenSummary: viene de la notificación de "se finalizó ¿quieres
+  // escribir un resumen?" — abre la ventanita aunque el evento ya esté
+  // finalizado (si no, no habría forma de llegar ahí desde esa notificación).
+  const [showSummary, setShowSummary] = useState(!!autoOpenSummary);
+  const [showFinalizeSummary, setShowFinalizeSummary] = useState(false);
+
+  const loadExtras = useCallback(async () => {
+    const { data: c } = await supabase.from("event_comments").select("*").eq("event_id", event.id).order("created_at");
+    const { data: h } = await supabase.from("event_history").select("*").eq("event_id", event.id).order("created_at", { ascending: false });
+    setComments(c || []); setHistory(h || []);
+  }, [event.id]);
+  useEffect(() => { loadExtras(); }, [loadExtras]);
+
+  const isFinalized = !!event.finalized_at;
+  const status = eventStatus(event);
+  const due = eventIsDue(event);
+  const teamProfiles = profiles.filter((p) => (event.team_member_ids || []).includes(p.id));
+  const confirmedNames = profiles.filter((p) => (event.confirmed_ids || []).includes(p.id)).map((p) => p.name);
+  const alreadyConfirmed = (event.confirmed_ids || []).includes(profile.id);
+
+  const openDateEdit = () => {
+    if (isFinalized) return;
+    setDateComment("");
+    setPendingDateTime({ date: event.event_date, start: event.start_time?.slice(0, 5) || "", end: event.end_time?.slice(0, 5) || "" });
+  };
+  const confirmDateChange = async () => {
+    const text = dateComment.trim();
+    if (!pendingDateTime || !text || !pendingDateTime.date || !pendingDateTime.start) return;
+    await onPostpone(event, { event_date: pendingDateTime.date, start_time: pendingDateTime.start, end_time: pendingDateTime.end || null }, text);
+    setPendingDateTime(null); setDateComment("");
+    loadExtras();
+  };
+
+  const addComment = async () => {
+    if (!comment.trim()) return;
+    await supabase.from("event_comments").insert({ event_id: event.id, author_id: profile.id, author_name: profile.name, text: comment.trim() });
+    await onUpdate(event, {}, `${profile.name} agregó un comentario`);
+    setComment(""); loadExtras();
+  };
+
+  const handleDownloadHistory = () => {
+    const lines = [
+      `Evento: ${event.title}`, `Categoría: ${event.category || "—"}`,
+      `Equipo: ${teamProfiles.map((p) => p.name).join(", ")}`,
+      `Fecha y hora: ${fmtEventDate(event.event_date)} · ${fmtEventTime(event.start_time)}`,
+      "", "--- Historial ---",
+      ...history.map((h) => `[${new Date(h.created_at).toLocaleString("es-MX")}] ${h.text}`),
+      "", "--- Comentarios ---",
+      ...comments.map((c) => `[${new Date(c.created_at).toLocaleString("es-MX")}] ${c.author_name}: ${c.text}`),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `${event.title.replace(/[^a-z0-9]/gi, "_")}.txt`;
+    a.click(); URL.revokeObjectURL(url);
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-stretch justify-end" style={{ background: "rgba(27,30,36,0.5)" }} onClick={onClose}>
+      <div style={{ background: C.paper }} className="w-full max-w-lg h-full overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+        <div style={{ background: C.paper, boxShadow: `inset 0 -1px 0 ${C.hairline}` }} className="px-5 py-4 sticky top-0 z-10 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <CalendarClock size={18} style={{ color: C.signal }} />
+            <span className="text-[11.5px] font-bold tracking-[0.09em] uppercase" style={{ color: C.inkSoft }}>Evento</span>
+          </div>
+          <button onClick={onClose} style={{ width: 34, height: 34, borderRadius: R.pill, background: C.subtle, color: C.inkMedium }} className="flex items-center justify-center"><X size={17} /></button>
+        </div>
+
+        <div className="p-5 flex flex-col gap-4">
+          <h1 style={{ color: C.ink, fontFamily: FONT_SERIF, fontSize: 24 }}>{event.title}</h1>
+          <span style={{ background: C.subtle, color: "#6F747E", alignSelf: "flex-start" }} className="text-[11px] font-semibold px-2.5 py-1 rounded-full">{event.category}</span>
+
+          {event.description && (
+            <p className="text-sm whitespace-pre-wrap break-words" style={{ color: C.ink }}>{renderWithLinks(event.description, C.signal)}</p>
+          )}
+
+          <div><div className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Equipo de trabajo</div><div style={{ color: C.ink }} className="text-sm mt-1">{teamProfiles.map((p) => p.name).join(", ") || "—"}</div></div>
+
+          <div>
+            <div className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Fecha y Hora</div>
+            {!isFinalized ? (
+              <button onClick={openDateEdit} className="text-sm mt-1 underline" style={{ color: C.ink }}>
+                {fmtEventDate(event.event_date)} · {fmtEventTime(event.start_time)}{event.end_time ? ` a ${fmtEventTime(event.end_time)}` : ""}
+              </button>
+            ) : (
+              <div className="text-sm mt-1" style={{ color: C.ink }}>{fmtEventDate(event.event_date)} · {fmtEventTime(event.start_time)}</div>
+            )}
+          </div>
+
+          <div>
+            <div className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Estado general</div>
+            <div className="flex items-center gap-1.5 mt-1">
+              <span style={{ width: 8, height: 8, borderRadius: R.pill, background: eventUrgencyColor(event) }} />
+              <span className="text-sm font-semibold" style={{ color: C.ink }}>{status}</span>
+            </div>
+            <div className="text-[11px] mt-1" style={{ color: C.inkFaint }}>Se mueve automáticamente acercándose la fecha</div>
+          </div>
+
+          <button onClick={() => onConfirm(event)} disabled={alreadyConfirmed}
+            style={{ background: alreadyConfirmed ? C.subtle : C.signalSoft, color: alreadyConfirmed ? C.inkSoft : C.signal, borderRadius: R.pill }}
+            className="h-11 text-sm font-semibold disabled:cursor-default">
+            {alreadyConfirmed ? "Ya confirmaste tu asistencia" : "Confirmar de enterado"}
+          </button>
+          {confirmedNames.length > 0 && <div className="text-[11.5px] -mt-2" style={{ color: C.inkSoft }}>Confirmaron: {confirmedNames.join(", ")}</div>}
+
+          {due && !isFinalized && (
+            <div className="flex gap-2">
+              <button onClick={() => setShowFinalizeSummary(true)} style={{ background: C.ink, color: C.paper, borderRadius: R.pill }} className="flex-1 h-11 text-sm font-semibold">Finalizar</button>
+              <button onClick={openDateEdit} style={{ background: C.subtle, color: C.inkMedium, borderRadius: R.pill }} className="flex-1 h-11 text-sm font-semibold">Posponer</button>
+            </div>
+          )}
+          {/* "Escribir resumen" solo mientras está en progreso (dentro del
+              horario) — pasando la hora, Finalizar ya abre esa misma ventana. */}
+          {!isFinalized && status === "En progreso" && !due && (
+            <button onClick={() => setShowSummary(true)} style={{ background: C.subtle, color: C.inkMedium, borderRadius: R.pill }} className="h-11 text-sm font-semibold">Escribir resumen</button>
+          )}
+
+          {pendingDateTime && (
+            <div style={{ background: C.panel, borderRadius: R.lg, boxShadow: SH.card }} className="p-4 flex flex-col gap-2.5">
+              <div className="text-[13px]" style={{ color: C.inkSoft }}>No olvides comunicar con tu equipo los motivos del cambio.</div>
+              <div className="flex gap-2">
+                <input type="date" value={pendingDateTime.date} onChange={(e) => setPendingDateTime((p) => ({ ...p, date: e.target.value }))} style={{ background: C.paper, borderRadius: R.md }} className="flex-1 px-2.5 py-2 text-sm outline-none" />
+                <input type="time" value={pendingDateTime.start} onChange={(e) => setPendingDateTime((p) => ({ ...p, start: e.target.value }))} style={{ background: C.paper, borderRadius: R.md }} className="w-24 px-2.5 py-2 text-sm outline-none" />
+                <input type="time" value={pendingDateTime.end} onChange={(e) => setPendingDateTime((p) => ({ ...p, end: e.target.value }))} style={{ background: C.paper, borderRadius: R.md }} className="w-24 px-2.5 py-2 text-sm outline-none" />
+              </div>
+              <textarea autoFocus value={dateComment} onChange={(e) => setDateComment(e.target.value)} placeholder="Escribe el motivo del cambio..." rows={2} style={{ background: C.paper, borderRadius: R.md }} className="w-full px-2.5 py-2 text-sm outline-none resize-none" />
+              <div className="flex gap-2 justify-end">
+                <button onClick={() => setPendingDateTime(null)} style={{ color: C.inkSoft }} className="text-xs px-3 py-1.5">Cancelar</button>
+                <button onClick={confirmDateChange} disabled={!dateComment.trim()} style={{ background: C.ink, color: C.paper, borderRadius: R.pill }} className="text-xs px-3.5 py-1.5 font-semibold disabled:opacity-50 disabled:cursor-not-allowed">Comentar y mover fecha</button>
+              </div>
+            </div>
+          )}
+
+          <div className="pt-3">
+            <div className="text-[11.5px] font-bold tracking-[0.09em] mb-2" style={{ color: C.inkSoft }}>Comentarios</div>
+            <div className="flex flex-col gap-2.5 mb-3">
+              {comments.map((c) => (
+                <div key={c.id} style={{ background: C.panel, borderRadius: R.md }} className="px-3.5 py-2.5">
+                  <div className="text-[12px] font-semibold" style={{ color: C.ink }}>{c.author_name}</div>
+                  <div className="text-[13px] mt-0.5 whitespace-pre-wrap break-words" style={{ color: C.inkMedium }}>{renderWithLinks(c.text, C.signal)}</div>
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Escribe un comentario..." style={{ background: C.panel, borderRadius: R.pill, boxShadow: SH.soft }} className="flex-1 px-3.5 py-2.5 text-sm outline-none" />
+              <button onClick={addComment} disabled={!comment.trim()} style={{ background: C.ink, color: C.paper, borderRadius: R.pill }} className="w-10 h-10 flex items-center justify-center flex-shrink-0 disabled:opacity-40"><Send size={15} /></button>
+            </div>
+          </div>
+
+          <button onClick={() => setShowHistory((v) => !v)} className="flex items-center gap-1.5 text-xs font-semibold mt-1" style={{ color: C.inkSoft }}>
+            <History size={14} /> Historial <ChevronDown size={13} style={{ transform: showHistory ? "rotate(180deg)" : "none" }} />
+          </button>
+          {showHistory && (
+            <div className="flex flex-col gap-1.5">
+              {history.map((h) => (
+                <div key={h.id} className="text-[12px]" style={{ color: C.inkSoft }}>{new Date(h.created_at).toLocaleString("es-MX")} — {h.text}</div>
+              ))}
+            </div>
+          )}
+
+          <button onClick={handleDownloadHistory} style={{ background: C.subtle, color: C.inkMedium, borderRadius: R.pill }} className="h-10 text-xs font-semibold flex items-center justify-center gap-2"><Download size={14} /> Descargar</button>
+          <button onClick={() => onDelete(event.id)} style={{ color: C.urgentInk }} className="h-10 text-xs font-semibold">Eliminar evento</button>
+        </div>
+      </div>
+
+      {showSummary && (
+        <EventSummaryModal event={event} mode="draft" onClose={() => setShowSummary(false)} onSaveDraft={(text) => onSaveDraft(event, text)} />
+      )}
+      {showFinalizeSummary && (
+        <EventSummaryModal event={event} mode="finalize" onClose={() => setShowFinalizeSummary(false)} onFinalize={(text) => { onFinalize(event, text); setShowFinalizeSummary(false); }} />
+      )}
+    </div>
+  );
+}
+// ─────────────────────── fin CHANGES.md #35: Eventos ───────────────────────
 
 const POPUP_TABS = [
   ["nuevos", "Nuevos"],
@@ -2758,6 +3762,7 @@ function TaskDetail({ task, onClose, onUpdate, onDelete, onDeleteRecurring, recu
   };
   const changeDeadline = (d) => {
     if (!canEditDeadline || d === (task.deadline || "")) return;
+    if (isColaborativo && !d) return; // el deadline general es obligatorio en colaborativos
     if (showSubtasks && d) {
       if (d < todayISO()) return;
       if (latestSubtaskDeadline && d < latestSubtaskDeadline) return;
@@ -2980,7 +3985,7 @@ function TaskDetail({ task, onClose, onUpdate, onDelete, onDeleteRecurring, recu
             )}
           </h2>
           {(() => {
-            const legend = dueLegend(task.deadline, task.status);
+            const legend = dueLegend(task.deadline, task.status, task.chill_message);
             const urg = URGENCIES.find((u) => u.label === task.urgency) || URGENCIES[0];
             const legendPill = legend && (
               legend.color === C.amber ? { background: C.amberSoft, color: C.amberInk } :
@@ -3150,7 +4155,7 @@ function TaskDetail({ task, onClose, onUpdate, onDelete, onDeleteRecurring, recu
                             {ASSIGNEE_STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
                           </select>
                         ) : (
-                          <span className="flex items-center gap-1 text-[11px] shrink-0" style={{ color: C.inkSoft }}><StIcon size={12} /> {s.status}</span>
+                          <span className="flex items-center gap-1 text-[11px] shrink-0" style={{ color: C.inkSoft }}><StIcon size={12} /> {s.status}{s.delivered_by_requester ? " por solicitante" : ""}</span>
                         )}
                       </div>
                       {expanded && (
@@ -3489,7 +4494,84 @@ function SearchModal({ onClose, tasks, profiles, resources, onOpenTask, onOpenRe
   );
 }
 
-function NotificationsPanel({ onClose, notifications, onOpenTask, onOpenFilter, pushSupported, pushEnabled, onEnablePush }) {
+// Ventana que abre la notificación "¡Se pasó la fecha de entrega!": el
+// solicitante ve las subtareas que otros dejaron sin entregar en un pendiente
+// vencido y, si ya se las entregaron, las da por entregadas. En un pendiente
+// normal (sin subtareas) es el pendiente completo. Solo con más de 1 día vencido.
+// Es el único lugar donde se puede hacer (ver deliverSubtaskAsRequester y
+// deliverTaskAsRequester).
+function ForgottenSubtasksModal({ task, subtasks, profile, onDeliver, onDeliverTask, onClose }) {
+  const [confirmId, setConfirmId] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+  const requesterIds = task ? [task.requested_by_id, task.responsible_id, ...(task.co_requester_ids || [])].filter(Boolean) : [];
+  // No usa isOverdueUrgent: al entregar la última subtarea el pendiente pasa
+  // a "Entregado" y la ventana debe seguir mostrando cómo quedó.
+  const isNormal = !!task && isNormalForgottenCandidate(task, subtasks, requesterIds);
+  const canAct = !!task && requesterIds.includes(profile.id) && task.status !== "Finalizado" && !!task.deadline &&
+    -daysUntil(task.deadline) >= FORGOTTEN_MIN_DAYS_LATE;
+  // Un pendiente normal se muestra como si fuera su única "subtarea".
+  const normalAsItem = isNormal && (task.status !== "Entregado" || task.delivered_by_requester)
+    ? [{ id: task.id, title: task.title, assigned_to_name: task.assigned_to_name, status: task.status, isTask: true }] : [];
+  const forgotten = !canAct ? [] : isNormal ? normalAsItem : subtasks.filter((s) => s.assigned_to_id && !requesterIds.includes(s.assigned_to_id) && (s.status !== "Entregado" || s.delivered_by_requester));
+  const pendingCount = forgotten.filter((s) => s.status !== "Entregado").length;
+  const deliver = async (s) => {
+    setBusyId(s.id);
+    await (s.isTask ? onDeliverTask(task) : onDeliver(s));
+    setBusyId(null);
+    setConfirmId(null);
+  };
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" style={{ background: "rgba(27,30,36,0.45)" }} onClick={onClose}>
+      <div style={{ background: C.panel, borderRadius: R.xxl, boxShadow: SH.card, maxHeight: "80vh" }} className="w-full max-w-md flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div style={{ borderColor: C.hairline }} className="border-b px-5 py-4 flex items-center justify-between flex-shrink-0">
+          <h2 style={{ color: C.ink, fontFamily: FONT_SERIF, fontSize: 19 }}>¡Se pasó la fecha de entrega!</h2>
+          <button onClick={onClose} style={{ color: C.inkSoft }}><X size={18} /></button>
+        </div>
+        <div className="p-5 flex flex-col gap-3 overflow-y-auto flex-1">
+          {!canAct ? (
+            <p className="text-[13.5px]" style={{ color: C.inkMedium }}>
+              {!task ? "Este pendiente ya no existe." : "Este pendiente ya no está vencido o ya se finalizó, así que no hay nada que marcar desde aquí."}
+            </p>
+          ) : (
+            <>
+              <p className="text-[13.5px] leading-relaxed" style={{ color: C.inkMedium }}>
+                <b style={{ color: C.ink }}>{task.title}</b> venció el {fmtDate(task.deadline)}. {isNormal ? "Si ya te lo entregaron y solo faltó actualizarlo en la app, dalo por entregado aquí." : "Si ya te entregaron alguna de estas subtareas y solo faltó actualizarla en la app, dala por entregada aquí."}
+              </p>
+              {forgotten.length === 0 && <p className="text-xs" style={{ color: C.inkSoft }}>{isNormal ? "Este pendiente ya se entregó." : "Ya no quedan subtareas sin entregar."}</p>}
+              {forgotten.map((s) => (
+                <div key={s.id} style={{ background: C.paper, borderRadius: R.md }} className="p-3 flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium truncate" style={{ color: C.ink }}>{s.title}</div>
+                      <div className="text-[11px] font-semibold" style={{ color: C.inkSoft }}>{s.assigned_to_name} · {s.status}</div>
+                    </div>
+                    {s.status === "Entregado" ? (
+                      <span className="flex items-center gap-1 text-[11px] font-semibold shrink-0" style={{ color: C.signal }}><CheckCheck size={12} /> {s.isTask ? "Entregado" : "Entregada"}</span>
+                    ) : confirmId !== s.id && (
+                      <button onClick={() => setConfirmId(s.id)} style={{ background: C.spine, color: C.paper, borderRadius: R.pill }} className="text-[11px] px-2.5 py-1 font-semibold shrink-0">{s.isTask ? "Dar por entregado" : "Dar por entregada"}</button>
+                    )}
+                  </div>
+                  {confirmId === s.id && s.status !== "Entregado" && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs" style={{ color: C.ink }}>¿{s.assigned_to_name} ya te {s.isTask ? "lo" : "la"} entregó?</span>
+                      <div className="flex gap-2 flex-shrink-0">
+                        <button onClick={() => setConfirmId(null)} className="text-xs" style={{ color: C.inkSoft }}>Cancelar</button>
+                        <button onClick={() => deliver(s)} disabled={busyId === s.id} style={{ background: C.signal, color: "#fff", borderRadius: R.pill }} className="text-xs px-3.5 py-1.5 font-semibold disabled:opacity-50">{s.isTask ? "Sí, entregado" : "Sí, entregada"}</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+              {forgotten.length > 0 && pendingCount === 0 && <p className="text-xs" style={{ color: C.inkSoft }}>{isNormal ? "Listo, ya quedó como entregado. Ya lo puedes finalizar." : "Listo, ya no quedan subtareas sin entregar."}</p>}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NotificationsPanel({ onClose, notifications, onOpenTask, onOpenEvent, onOpenFilter, pushSupported, pushEnabled, onEnablePush }) {
   const [fullMediaUrl, setFullMediaUrl] = useState(null);
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-end p-4" style={{ background: "rgba(27,30,36,0.35)" }} onClick={onClose}>
@@ -3506,8 +4588,8 @@ function NotificationsPanel({ onClose, notifications, onOpenTask, onOpenFilter, 
         <div className="p-2.5 flex flex-col gap-1.5">
           {notifications.length === 0 && <div className="text-xs px-2.5 py-4" style={{ color: C.inkSoft }}>Sin notificaciones todavía.</div>}
           {notifications.map((n) => (
-            <div key={n.id} role={(n.task_id || n.target) ? "button" : undefined} onClick={() => { if (n.task_id) onOpenTask(n.task_id); else if (n.target) onOpenFilter(n.target); }}
-              style={{ background: n.read ? C.panel : C.signalSoft, borderRadius: R.md, boxShadow: n.read ? SH.soft : "none", cursor: (n.task_id || n.target) ? "pointer" : "default" }}
+            <div key={n.id} role={(n.task_id || n.event_id || n.target) ? "button" : undefined} onClick={() => { if (n.task_id) onOpenTask(n.task_id); else if (n.event_id) onOpenEvent(n.event_id); else if (n.target) onOpenFilter(n.target); }}
+              style={{ background: n.read ? C.panel : C.signalSoft, borderRadius: R.md, boxShadow: n.read ? SH.soft : "none", cursor: (n.task_id || n.event_id || n.target) ? "pointer" : "default" }}
               className="w-full text-left px-3.5 py-3 flex flex-col gap-0.5">
               {n.title && <span className="text-sm font-medium break-words" style={{ color: C.ink }}>{n.title}</span>}
               <span className="text-sm whitespace-pre-wrap break-words" style={{ color: n.title ? C.inkSoft : C.ink }}>{renderWithLinks(n.message, C.signal)}</span>

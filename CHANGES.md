@@ -71,65 +71,9 @@ lo detallo. Preguntas abiertas antes de construirlo:
   expira) de lo que alguien acomodó ese día — pensado para que la
   jefatura vea en qué está enfocado cada quien sin tener que
   preguntarlo, y como evidencia de carga de trabajo real al tabulador
-  del #29. Falta definir si expira sola (¿cuánto dura?), si solo se
+  del #37. Falta definir si expira sola (¿cuánto dura?), si solo se
   comparte el día de hoy o un rango, y si quien la ve puede abrir el
   desglose de cada pendiente o nada más ve los bloques y horarios.
-
-### 26. Título "Pendientes" debe reflejar la cuenta filtrada
-Cuando se usa el filtro de "cuentas" en Pendientes (la flechita junto al
-título) y se selecciona una cuenta específica (no "Todas las cuentas"),
-el encabezado `<h1>Pendientes</h1>` debe cambiar para incluir el nombre
-de la cuenta elegida, por ejemplo `Pendientes-Sevenly`. Si se vuelve a
-"Todas las cuentas", el título regresa a solo "Pendientes".
-
-### 27. Click derecho en Pendientes: "Descargar Pendientes" con filtros a elegir, en PDF
-En la pantalla de Pendientes, al dar **clic derecho** sobre la pantalla
-(fuera de una tarjeta), que aparezca una opción de menú contextual:
-**"Descargar Pendientes"**.
-
-Al darle clic, abre una ventana con **casillas de verificación** para
-elegir qué incluir en el PDF — usando los filtros que ya existen hoy en
-el dashboard (no inventar unos nuevos): pestaña (Solicitudes /
-Asignados), Estado, Urgencia, Categoría, cuenta (de las que ya existen
-en el filtro de "Pendientes-Cuenta", ver #26), y si se incluyen o no los
-"Programados". Se puede elegir varias casillas a la vez (ej. Estado =
-Entregado + En proceso).
-
-El documento PDF resultante debe verse **parecido al de "Pendientes
-finalizados"** que ya existe en Perfil (mismo estilo "Papel suave":
-fondo papel, tarjetas blancas por pendiente, encabezado serif — ver
-`lib/logPdf.js` / `downloadActivityPdf`), pero listando los pendientes
-que cumplan con las casillas elegidas, no solo finalizados.
-
-En cada tarjeta del PDF debe **resaltar más cuándo vence** y el
-**estado** del pendiente (hoy `logPdf.js` solo muestra fecha + título,
-sin deadline ni estado — hay que agregar ambos campos, con más peso
-visual que el resto del texto de la tarjeta). El texto de la fecha de
-vencimiento debe decir **"Deadline: "** seguido de la fecha (no la
-redacción que se use en otras partes de la app).
-
-### 28. Aviso tipo "push" cuando un compañero se conecta (no en la campanita)
-Cuando alguien del equipo se pone en línea, que le salga a los demás un
-aviso — pero **no** como notificación de la campanita (no se guarda en
-el historial de notificaciones, no suma al contador). En vez de eso, un
-**rectángulo que baja desde arriba de la pantalla**, como si fuera un
-push notification del sistema pero dentro de la misma app, diciendo
-algo como "(Nombre) está en línea" — se queda un momento y se
-oculta/desliza solo (sin que haga falta cerrarlo a mano).
-
-Solo debe salirle a quienes comparten **al menos una cuenta** con esa
-persona (de las cuentas de #24 — `profiles.account_ids`), no a todo el
-equipo en general.
-
-Falta definir (cuando se programe): cómo se detecta "en línea" (¿sesión
-activa / Supabase Realtime presence?), si avisa también cuando se
-desconecta, y si hay límite de un aviso por persona por sesión para no
-saturar si hay mucha gente conectándose y desconectándose seguido.
-
-c. **Puntito verde en "Mi equipo"** (`components/TeamPanel.js`): junto
-   al nombre de cada persona, mostrar un punto verde pequeño cuando esté
-   en línea (misma detección de "en línea" que el aviso tipo push de
-   arriba — se construyen juntos).
 
 ### 21. Vista de calendario para deadlines
 _Movida desde PROPUESTAS.md #3._
@@ -139,7 +83,23 @@ puesto, para ver de un vistazo qué semana está más saturada — pintando
 los días según qué tan cerca está la fecha (se puede reusar la lógica
 que ya existe en `dueLegend()`).
 
-### 29. Tabulador: medir en automático cuánto tarda cada quien en avanzar y entregar un pendiente
+### 36. "Descargar Pendientes" (#27): resaltar más el deadline y el estado en cada tarjeta
+En el PDF de "Descargar Pendientes" (`downloadTasksPdf` en
+`lib/logPdf.js`), cada tarjeta hoy mete categoría, urgencia, estado,
+deadline y cuenta en una sola línea gris chiquita (`meta`), sin
+distinguir nada. Se pide que el **deadline** y el **estado** tengan más
+peso visual que el resto (categoría/cuenta pueden seguir igual de
+discretos):
+
+- El deadline se muestra como **"Deadline: "** + la fecha (no "vence
+  ...", que es como dice hoy), en negritas y con color según qué tan
+  cerca está (mismo criterio de urgencia por cercanía ya usado en otras
+  partes de la app — rojo si ya venció, ámbar si es pronto, normal si
+  falta tiempo).
+- El estado se muestra aparte, como una pequeña etiqueta/chip con
+  color (no texto plano dentro de la misma línea gris).
+
+### 37. Tabulador: medir en automático cuánto tarda cada quien en avanzar y entregar un pendiente
 Para poder defender tiempos de entrega razonables con datos reales —
 no "a ojo" — en vez de ceder a que todo salga ya mismo: medir cuánto
 tiempo pasa entre que un pendiente arranca y cuando se entrega.
@@ -164,6 +124,208 @@ Falta definir (cuando se programe):
   construirlo.
 
 ## Historial (aplicadas)
+
+### [x] 26. El título de arriba muestra la cuenta seleccionada + "Dashboard" en el menú + ícono al crear Pendiente
+_Aplicada 2026-11-07._
+
+a. En vez de decir siempre "Pendientes", el `<h1>` de arriba ahora
+   muestra la cuenta que tengas filtrada (la flechita junto al
+   título). Por default dice **"Todas las cuentas"**; al elegir una,
+   por ejemplo Sevenly, cambia a **"Sevenly"** — reemplaza el texto
+   por completo, no se le pega al final.
+b. En el menú (barra lateral de escritorio y barra de abajo en móvil),
+   ese primer ítem ya no dice "Pendientes" — dice **"Dashboard"**.
+c. En el selector de "Nuevo" (Pendiente/Evento), la opción "Pendiente"
+   ahora trae un ícono (tipo tabla de actividades con lápiz), igual
+   que ya tiene la opción "Evento".
+
+### [x] 35. Eventos (Junta, Sesión de Fotos, Cobertura...)
+_Aplicada 2026-11-06._
+
+Un tipo de pendiente aparte, con su propio ciclo de vida, para juntas,
+sesiones de fotos, cobertura, etc. El botón "Nuevo pendiente" ahora
+dice solo **"Nuevo"** y al darle clic deja elegir entre "Pendiente" o
+**"Evento"**.
+
+a. **Al crear**: cuenta(s), título, categoría (predeterminadas "Junta",
+   "Sesión de Fotos", "Cobertura", + "Otra" para escribir una), Equipo
+   de trabajo (sin solicita/asignar — solo gente de la cuenta elegida)
+   y descripción (con saltos de línea y links clicables, igual que en
+   pendientes). No tiene urgencia ni subtareas.
+b. **Fecha y Hora** en vez de deadline — día + hora de inicio y fin.
+   No se puede tocar directo: igual que mover un deadline, pide dejar
+   un comentario con el motivo antes de aplicarse, y se les avisa a
+   todos los del equipo. "Posponer" en la tarjeta es un atajo directo
+   a este mismo mecanismo.
+c. **Estado automático**: No iniciada → En progreso (al llegar la
+   fecha) → Finalizada. Nadie lo puede cambiar a mano; en el desglose
+   dice "Se mueve automáticamente acercándose la fecha". El
+   color/urgencia de la tarjeta también sube solo entre más cerca esté.
+d. Pasando la hora, en la tarjeta se habilitan los botones
+   **"Finalizar"** y **"Posponer"**.
+e. **"Confirmar de enterado"** (en el desglose): le avisa a los demás
+   del equipo "(Nombre) ha confirmado su asistencia a (Evento)".
+f. **Resumen**: mientras está en progreso, "Escribir resumen" deja
+   guardar un borrador, descargarlo o ambos. Al finalizar (desde la
+   tarjeta o el desglose) se pregunta si quieres escribir un resumen —
+   "Omitir" o "Descargar y finalizar" (el PDF usa el mismo estilo
+   "Papel suave" del resto de los PDFs de la app). Si alguien más lo
+   finaliza, le llega una notificación a los demás para poder escribir
+   su propio resumen después (retoma el borrador si ya había uno).
+g. **Notificaciones**: al crearlo ("Te invitaron a..."), recordatorios
+   automáticos 4 días antes, 1 día antes y el mismo día, y un aviso
+   único si se pasa la hora sin finalizarse ("¿Se concretó...?").
+h. **Se autoelimina**: una hora después de finalizarse, o si se pasa
+   1+ día de su fecha sin finalizarse — vía el cron nuevo
+   `app/api/events-lifecycle`. Como ese cron corre una vez al día (como
+   el resto de los crons de la app), el borrado "a la hora" puede
+   tardar hasta la siguiente pasada del cron, no es instantáneo.
+i. Vive en una tabla aparte (`events`, no `tasks`) — no cuenta como
+   pendiente vencido, strike, finalizado ni entregado en ningún lado.
+j. Aparece solo en la pestaña "Asignados", a todo el equipo de
+   trabajo, en su propia sección arriba de la lista de pendientes.
+
+**Pendiente para después** (no en esta primera versión): que un
+evento se pueda repetir (como los pendientes de frecuencia) — por
+ahora solo existen eventos puntuales, sin repetición automática.
+
+_Ajustado 2026-11-07:_ los filtros de Estado/Urgencia/Categoría/
+Deadline del dashboard ahora también **reordenan** la sección de
+Eventos según cuál esté activo (los que mejor calzan quedan arriba) —
+pero nunca los ocultan ni los agrupan en secciones, todos se quedan
+visibles, nomás en otro orden. Además, la sección de Eventos ya tiene
+una flechita para colapsarla/expandirla.
+
+_Ajustado 2026-11-07 (2):_ se corrigió que el estado dijera "No
+iniciada"/"Finalizada" — "el evento" es masculino, así que ahora dice
+"No iniciado"/"Finalizado", igual que ya estaba en los filtros de
+Estado. Además, "Escribir resumen" (en el desglose) ya solo aparece
+mientras el evento está en progreso (dentro de su horario) — pasando
+la hora desaparece, porque "Finalizar" abre esa misma ventana, y ahí
+mismo también aparece "Posponer" junto a "Finalizar".
+
+_Ajustado 2026-11-07 (3):_ la notificación "Se finalizó... ¿Quieres
+escribir un resumen del evento?" ahora sí lleva directo a la ventanita
+de resumen al darle clic (antes solo abría el desglose, y como el
+evento ya estaba finalizado no había por dónde llegar ahí). Si ya
+tenías un borrador guardado, aparece precargado.
+
+### [x] 34. El admin no aparece "en línea"
+_Aplicada 2026-11-06._
+
+El admin ya no se anuncia en la presencia en línea: nadie ve el aviso
+"Admin está en línea" cuando entra. Él sigue viendo quién está conectado.
+
+### [x] 33. Varias cuentas por pendiente + Human Retail / Human Security
+_Aplicada 2026-11-06._
+
+a. **Varias cuentas al crear un pendiente.** En la ventanita de
+   "Elige la cuenta (o cuentas)..." ahora se pueden marcar varias. Las
+   personas de Solicita / Asignar a / Equipo de trabajo salen de la
+   unión de esas cuentas. El filtro de cuentas de Pendientes muestra el
+   pendiente si tiene esa cuenta entre las suyas, y el PDF de descarga
+   lo filtra y lo etiqueta igual (ej. "Human Retail + Human Security").
+   Los pendientes de repetición copian todas sus cuentas. Nueva columna
+   `tasks.account_ids` / `recurring_templates.account_ids`
+   (`supabase-migration-multi-cuentas.sql`); `account_id` se conserva
+   con la primera cuenta.
+b. **Cuentas.** La cuenta "Human" se renombró a **Human Retail** (así
+   conserva a sus personas y su pendiente) y se creó **Human Security**.
+c. **Datos.** Machis quedó con Ragasa, WorkHub, Human Retail y Human
+   Security. "ENERO RETAIL/SECURITY" quedó con Human Retail + Human
+   Security.
+
+### [x] 32. Al crear un pendiente, el equipo sale según la cuenta elegida
+_Aplicada 2026-11-06._
+
+Después de elegir la cuenta al inicio del formulario, "Solicita",
+"Asignar a" (Individual) y "Equipo de trabajo" (Colaborativo) solo muestran a las
+personas que pertenecen a esa cuenta, más tú mismo. Si no hay cuentas
+configuradas, se sigue mostrando a todo el equipo. Aparte, se corrigió
+el pendiente "Materiales reto aniversario seven": tenía asignado al
+perfil equivocado (otra Nicol/Nicolle) y ahora está Nicolle, tanto en el
+equipo como en su subtarea "copys".
+
+### [x] 31. Deadline general obligatorio en pendientes colaborativos
+_Aplicada 2026-11-06._
+
+Al crear un pendiente colaborativo ya no se puede dejar vacío el
+deadline general (el campo lleva `*` y el botón "Crear pendiente" queda
+deshabilitado con el aviso). Tampoco se puede borrar desde el detalle
+del pendiente (solo cambiarlo a otra fecha). Convertir un individual a
+colaborativo ya lo pedía. Se corrigió además el pendiente "Correcciones
+W46", que no tenía deadline general: ahora tiene el de sus subtareas
+(2026-11-06).
+
+### [x] 29. En el modal de FAQ (?), poder enviar tus propias dudas + sección de admin
+_Aplicada 2026-11-04._
+
+a. Al final de la lista de preguntas del modal de FAQ (?), cualquiera
+   puede escribir y enviar una duda propia que no esté en la lista —
+   se guarda en una tabla nueva (`faq_submissions`).
+b. El admin tiene una sección nueva en el menú (**FAQ**, visible solo
+   para él) donde ve esas dudas enviadas (con quién la mandó y cuándo,
+   y las puede quitar de la lista una vez revisadas) y, debajo, las
+   preguntas que ya están activas en el modal de FAQ — todavía sin
+   editor: para cambiarlas hay que tocar código (`lib/faq.js`).
+c. Quien manda la duda no recibe ningún aviso de vuelta por ahora.
+
+### [x] 30. Mi equipo y Biblioteca respetan tus cuentas
+_Aplicada 2026-11-04._
+
+a. **Mi equipo (Pendientes).** Ahora sigue el filtro de cuentas de
+   Pendientes: con "Todas las cuentas" salen todos los que comparten
+   alguna cuenta contigo; con una cuenta elegida (ej. Ragasa) solo los
+   de esa cuenta. Quien entre nuevo y elija Ragasa le aparece a los
+   gerentes que tengan Ragasa (ej. Ruth) sin configurar nada más.
+b. **Biblioteca.** Solo se ven los recursos de las cuentas a las que
+   perteneces, más los generales (sin cuenta), que le salen a todos.
+   Lo que tú subiste siempre lo ves. El filtro "Cuentas" lista solo tus
+   cuentas y agrega la opción "Generales" (recursos sin cuenta).
+   También aplica a la búsqueda.
+
+### [x] 27. Click derecho en Pendientes: "Descargar Pendientes" con filtros a elegir, en PDF
+_Aplicada 2026-10-27._
+
+En la pantalla de Pendientes, al dar **clic derecho** sobre la pantalla
+(fuera de una tarjeta), aparece una opción de menú contextual:
+**"Descargar Pendientes"**.
+
+Al darle clic, abre una ventana con **casillas de verificación** —
+usando los filtros que ya existían en el dashboard: pestaña
+(Solicitudes / Asignados), Estado, Urgencia, Categoría, Cuenta (incluye
+"Sin cuenta" para pendientes de antes de #24), y si se incluyen o no
+los "Programados" (casilla aparte, sin marcar por default, igual que el
+resto de la app). Se pueden marcar varias casillas a la vez por grupo.
+
+El PDF resultante usa el mismo estilo "Papel suave" que el de
+"Pendientes finalizados" de Perfil (`lib/logPdf.js` —
+`downloadTasksPdf`, nueva función junto a la ya existente
+`downloadActivityPdf`), con una tarjeta por pendiente mostrando
+categoría, urgencia, estado, deadline y cuenta.
+
+### [x] 28. Aviso tipo "push" cuando un compañero se conecta (no en la campanita)
+_Aplicada 2026-10-27._
+
+Cuando alguien del equipo se pone en línea, a los demás les sale un
+aviso — no es notificación de campanita (no se guarda, no suma al
+contador): un **rectángulo que baja desde arriba de la pantalla** con
+"(Nombre) está en línea", que se oculta solo a los pocos segundos.
+
+Solo le sale a quienes comparten **al menos una cuenta** con esa
+persona (`profiles.account_ids`, ver #24).
+
+a. **Cómo se detecta "en línea"**: Supabase Realtime Presence — un
+   canal compartido por toda la app (`lib/presence.js`,
+   `usePresence(profile)`) al que cada página (Pendientes, Biblioteca,
+   Perfil) se conecta mientras está montada. Se "sale" de línea
+   automáticamente al cerrar/perder la pestaña, sin acción extra.
+b. **No avisa al desconectarse** — solo al conectarse, para no duplicar
+   avisos.
+c. **Puntito verde en "Mi equipo"** (`components/TeamPanel.js`): junto
+   al nombre de cada persona, un punto verde pequeño cuando está en
+   línea — este no se filtra por cuenta (ahí ya solo se muestra a quien
+   el usuario puede ver en su equipo).
 
 ### [x] 8. Apartado de FAQ (dudas de cómo usar la app)
 _Aplicada 2026-10-19._
@@ -608,3 +770,19 @@ sin migración por otra sesión) para que además de "tiene fecha" o "es
 de bienvenida", se sigan permitiendo los borradores creados a mano sin
 fecha todavía (los de la pestaña "Nuevos" — solicitud #3), que esa
 restricción rompía.
+
+### [x] 17. Variación en el mensaje "Todo chill, aún falta"
+_Aplicada 2026-11-07._
+
+Cuando a un pendiente le faltan 4 días o más, el mensaje ya no es siempre
+"Todo chill, aún falta": cada pendiente queda "marcado" con una de 10
+frases (la lista vive en `lib/chill-messages.js`) y esa frase es la que se
+muestra, siempre la misma para ese pendiente. La frase se escoge al crear
+el pendiente (también los programados y los recurrentes) y se vuelve a
+escoger cada vez que alguien le mueve el deadline — distinta a la que
+tenía. Si el deadline queda a menos de 4 días, se quita la marca (ahí
+salen "Faltan 3 días", "Es mañana", etc.).
+
+Requiere correr `supabase-migration-chill-message.sql` (agrega
+`tasks.chill_message` y marca los pendientes que ya existían). Mientras no
+se corra, los pendientes sin marca siguen mostrando "Todo chill, aún falta".

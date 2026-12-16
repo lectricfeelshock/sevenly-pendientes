@@ -8,6 +8,8 @@ import BottomNav from "@/components/BottomNav";
 import LoadingScreen from "@/components/LoadingScreen";
 import TeamPanel from "@/components/TeamPanel";
 import FaqBubble from "@/components/FaqBubble";
+import OnlineBanner from "@/components/OnlineBanner";
+import { usePresence } from "@/lib/presence";
 import { downloadActivityPdf } from "@/lib/logPdf";
 
 function activityMsg(n) {
@@ -30,6 +32,7 @@ export default function PerfilPage() {
   const [teamProfiles, setTeamProfiles] = useState([]);
   const [teamTasks, setTeamTasks] = useState([]);
   const [showTeam, setShowTeam] = useState(false);
+  const { onlineIds, joinQueue, dequeueJoin } = usePresence(profile); // CHANGES.md #28
   const [view, setView] = useState("finalizados"); // "finalizados" | "entregados" — el rectángulo de arriba alterna entre ambos
   const [delivered, setDelivered] = useState([]); // entregados en los últimos 7 días: { title, at }
 
@@ -55,13 +58,15 @@ export default function PerfilPage() {
   // Entregado (delivered_at se sobrescribe en cada entrega). Si el
   // pendiente regresó a No iniciado / En progreso, no cuenta hasta que se
   // vuelva a entregar. Incluye los del finalized_log cuyo pendiente ya se
-  // borró (auto-finalizado a los 7 días). `sinceIso` acota a una ventana de
-  // tiempo (la semana, para el conteo en pantalla); sin él, trae todo el
+  // borró (auto-finalizado a los 7 días). Las subtareas que entregó el
+  // solicitante porque se vencieron (delivered_by_requester), igual que
+  // los pendientes, no cuentan. `sinceIso` acota a una ventana de tiempo
+  // (la semana, para el conteo en pantalla); sin él, trae todo el
   // historial (usado al descargar el PDF de entregados).
   const fetchDeliveredRows = async (sinceIso) => {
-    let tskQ = supabase.from("tasks").select("title, status, delivered_at").eq("assigned_to_id", profile.id);
+    let tskQ = supabase.from("tasks").select("title, status, delivered_at").eq("assigned_to_id", profile.id).eq("delivered_by_requester", false);
     let lgQ = supabase.from("finalized_log").select("task_title, delivered_at").eq("user_id", profile.id).order("delivered_at", { ascending: false });
-    let subQ = supabase.from("subtasks").select("title, status, delivered_at").eq("assigned_to_id", profile.id);
+    let subQ = supabase.from("subtasks").select("title, status, delivered_at").eq("assigned_to_id", profile.id).eq("delivered_by_requester", false);
     if (sinceIso) {
       tskQ = tskQ.gte("delivered_at", sinceIso);
       lgQ = lgQ.gte("delivered_at", sinceIso);
@@ -248,7 +253,8 @@ export default function PerfilPage() {
       <BottomNav active="perfil" profile={profile} onEquipo={() => setShowTeam(true)} />
       <FaqBubble profile={profile} onDismiss={(iso) => setProfile((p) => ({ ...p, faq_bubble_dismissed_at: iso }))} />
 
-      {showTeam && <TeamPanel onClose={() => setShowTeam(false)} profiles={teamProfiles.filter((p) => p.role !== "admin")} tasks={teamTasks} />}
+      {showTeam && <TeamPanel onClose={() => setShowTeam(false)} profiles={teamProfiles.filter((p) => p.role !== "admin")} tasks={teamTasks} onlineIds={onlineIds} />}
+      <OnlineBanner queue={joinQueue} onDequeue={dequeueJoin} />
     </div>
   );
 }
