@@ -66,6 +66,14 @@ lo detallo. Preguntas abiertas antes de construirlo:
   asignaron?
 - ¿Es solo para hoy (se reinicia cada día) o también se puede armar el
   de días futuros, tipo semana?
+- Idea nueva a evaluar: un botón de **"Compartir"** en el Cronograma
+  que genere una vista temporal (de solo lectura, tipo liga que
+  expira) de lo que alguien acomodó ese día — pensado para que la
+  jefatura vea en qué está enfocado cada quien sin tener que
+  preguntarlo, y como evidencia de carga de trabajo real al tabulador
+  del #37. Falta definir si expira sola (¿cuánto dura?), si solo se
+  comparte el día de hoy o un rango, y si quien la ve puede abrir el
+  desglose de cada pendiente o nada más ve los bloques y horarios.
 
 ### 21. Vista de calendario para deadlines
 _Movida desde PROPUESTAS.md #3._
@@ -75,7 +83,52 @@ puesto, para ver de un vistazo qué semana está más saturada — pintando
 los días según qué tan cerca está la fecha (se puede reusar la lógica
 que ya existe en `dueLegend()`).
 
+### 37. Tabulador: medir en automático cuánto tarda cada quien en avanzar y entregar un pendiente
+Para poder defender tiempos de entrega razonables con datos reales —
+no "a ojo" — en vez de ceder a que todo salga ya mismo: medir cuánto
+tiempo pasa entre que un pendiente arranca y cuando se entrega.
+
+Posible enfoque: guardar un timestamp cada vez que un pendiente (o
+subtarea) cambia de estado, y calcular con eso el tiempo "activo" que
+tomó (sin contar el tiempo en "Detenido") desde que arrancó hasta que
+se entregó. Se podría ver como un reporte en Perfil o en Equipo — por
+persona, promedio de entrega, y por categoría de pendiente.
+
+Falta definir (cuando se programe):
+- ¿Se cuenta desde que se CREA el pendiente o desde que pasa a "En
+  progreso" (si son momentos distintos)?
+- ¿El tiempo en "Detenido" cuenta o se resta de la medición?
+- ¿Es visible solo para ti (tu propio ritmo) o también por persona
+  para la jefatura?
+- ¿Se guarda un registro de cada cambio de estado (tabla nueva tipo
+  `status_log`), o basta con un par de timestamps
+  (`started_at`/`delivered_at`) en el propio pendiente? Lo primero es
+  más completo pero agrega un registro (escritura) en cada cambio de
+  estado — vale la pena confirmar que no se sienta pesado antes de
+  construirlo.
+
 ## Historial (aplicadas)
+
+### [x] 36. "Descargar Pendientes" (#27): resaltar más el deadline y el estado en cada tarjeta
+_Aplicada 2026-12-16._
+
+En el PDF de "Descargar Pendientes" (`downloadTasksPdf` en
+`lib/logPdf.js`), cada tarjeta metía categoría, urgencia, estado,
+deadline y cuenta en una sola línea gris chiquita (`meta`), sin
+distinguir nada. Ahora el **deadline** y el **estado** tienen más peso
+visual que el resto (categoría/urgencia/cuenta se quedan en su línea
+discreta de siempre):
+
+- El deadline se muestra como **"Deadline: "** + la fecha, en negritas
+  y coloreado según qué tan cerca está (rojo si ya venció, ámbar si es
+  en los próximos 2 días, normal si falta más tiempo — un pendiente ya
+  finalizado no resalta).
+- El estado se muestra aparte, como una etiqueta/chip coloreada a la
+  derecha de la tarjeta (no texto plano dentro de la línea gris).
+
+De paso, el botón "Descargar mi lista de entregados" en Perfil (Mi
+actividad) ya solo mandaba los últimos 7 días al PDF — ahora manda el
+historial completo, igual que ya pasaba con "finalizados".
 
 ### [x] 26. El título de arriba muestra la cuenta seleccionada + "Dashboard" en el menú + ícono al crear Pendiente
 _Aplicada 2026-11-07._
