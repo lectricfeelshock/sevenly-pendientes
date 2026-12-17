@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
-import { Plus, X, Pin, Megaphone, Image as ImageIcon, Video, Lightbulb } from "lucide-react";
+import { Plus, X, Pin, Megaphone, Image as ImageIcon, Video, Lightbulb, Upload } from "lucide-react";
 import { C, R, SH, FONT_SERIF } from "@/lib/theme";
 import BottomNav from "@/components/BottomNav";
 import LoadingScreen from "@/components/LoadingScreen";
@@ -22,6 +22,16 @@ const TYPE_META = {
 };
 const FILTERS = [["todo", "Todo"], ["aviso", "Avisos"], ["foto", "Fotos"], ["video", "Videos"], ["nota", "Ideas"]];
 const WIDGETS = ["pomodoro", "calendario"];
+const MAX_MEDIA_SIZE = 30 * 1024 * 1024; // 30 MB — mismo límite que el bucket
+const ALLOWED_MIME = {
+  foto: ["image/jpeg", "image/png", "image/gif", "image/webp"],
+  video: ["video/mp4", "video/quicktime", "video/webm"],
+};
+function mediaUrl(path) {
+  if (!path) return null;
+  const { data } = supabase.storage.from("community-media").getPublicUrl(path);
+  return data?.publicUrl || null;
+}
 
 export default function ComunidadPage() {
   const router = useRouter();
@@ -76,10 +86,18 @@ export default function ComunidadPage() {
     await supabase.from("community_posts").update({ pinned: !post.pinned }).eq("id", post.id);
   };
 
-  const createPost = async ({ type, title, body }) => {
+  const createPost = async ({ type, title, body, file }) => {
+    let media_path = null, media_type = null;
+    if (file) {
+      const path = `${profile.id}/${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
+      const { error: upErr } = await supabase.storage.from("community-media").upload(path, file, { cacheControl: "3600", upsert: false });
+      if (upErr) { alert(`No se pudo subir el archivo (${upErr.message}).`); return; }
+      media_path = path;
+      media_type = file.type;
+    }
     const { data } = await supabase
       .from("community_posts")
-      .insert({ author_id: profile.id, author_name: profile.name, type, title, body })
+      .insert({ author_id: profile.id, author_name: profile.name, type, title, body, media_path, media_type })
       .select()
       .single();
     if (data) setPosts((p) => [data, ...p]);
@@ -188,6 +206,13 @@ function PostCard({ post, isAdmin, onTogglePin, compact }) {
       </div>
       {post.title && <div className="text-sm font-bold mb-1" style={{ color: C.ink }}>{post.title}</div>}
       {post.body && <p className="text-[13px] mb-2" style={{ color: C.inkMedium }}>{post.body}</p>}
+      {post.media_path && post.media_type?.startsWith("image/") && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={mediaUrl(post.media_path)} alt="" className="w-full max-h-72 object-cover rounded-[12px] mb-2" />
+      )}
+      {post.media_path && post.media_type?.startsWith("video/") && (
+        <video src={mediaUrl(post.media_path)} controls className="w-full max-h-72 rounded-[12px] mb-2" />
+      )}
       <div className="text-[11.5px]" style={{ color: C.inkFaint }}>{post.author_name} · {when}</div>
     </div>
   );
@@ -197,12 +222,33 @@ function ComposerModal({ onClose, onSubmit }) {
   const [type, setType] = useState("aviso");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  const [file, setFile] = useState(null);
+  const [fileError, setFileError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const needsMedia = type === "foto" || type === "video";
+
+  const pickFile = (e) => {
+    const f = e.target.files?.[0] || null;
+    setFileError("");
+    if (!f) { setFile(null); return; }
+    if (!ALLOWED_MIME[type]?.includes(f.type)) {
+      setFileError(type === "foto" ? "Formato no soportado. Usa JPG, PNG, GIF o WEBP." : "Formato no soportado. Usa MP4, MOV o WEBM.");
+      setFile(null);
+      return;
+    }
+    if (f.size > MAX_MEDIA_SIZE) {
+      setFileError("El archivo pesa más de 30 MB.");
+      setFile(null);
+      return;
+    }
+    setFile(f);
+  };
+
   const submit = async () => {
-    if (!title.trim() && !body.trim()) return;
+    if (!title.trim() && !body.trim() && !file) return;
     setBusy(true);
-    await onSubmit({ type, title: title.trim(), body: body.trim() });
+    await onSubmit({ type, title: title.trim(), body: body.trim(), file });
     setBusy(false);
   };
 
@@ -232,8 +278,17 @@ function ComposerModal({ onClose, onSubmit }) {
             <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>Mensaje</label>
             <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={3} placeholder="Cuéntale al equipo..." style={{ background: C.paper, borderRadius: R.md }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 outline-none resize-y" />
           </div>
-          {(type === "foto" || type === "video") && (
-            <p className="text-[11.5px]" style={{ color: C.inkFaint }}>Por ahora este tipo de post es solo texto — adjuntar {type === "foto" ? "fotos" : "video"} queda pendiente.</p>
+          {needsMedia && (
+            <div>
+              <label className="text-[11.5px] font-bold tracking-[0.09em]" style={{ color: C.inkSoft }}>{type === "foto" ? "Foto" : "Video"}</label>
+              <label style={{ background: C.paper, borderRadius: R.md, color: C.inkMedium }} className="w-full px-3.5 py-2.5 text-sm mt-1.5 flex items-center gap-2 cursor-pointer">
+                <Upload size={15} />
+                <span className="truncate">{file ? file.name : `Elegir ${type === "foto" ? "imagen" : "video"}...`}</span>
+                <input type="file" accept={ALLOWED_MIME[type].join(",")} onChange={pickFile} className="hidden" />
+              </label>
+              {fileError && <p className="text-[11.5px] mt-1" style={{ color: C.urgent }}>{fileError}</p>}
+              <p className="text-[11px] mt-1" style={{ color: C.inkFaint }}>Máximo 30 MB.</p>
+            </div>
           )}
           <button onClick={submit} disabled={busy} style={{ background: C.ink, color: C.paper }} className="h-11 rounded-full text-sm font-bold mt-1 disabled:opacity-60">
             {busy ? "Publicando..." : "Publicar"}
