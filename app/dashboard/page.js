@@ -8,7 +8,7 @@ import {
   PauseCircle, PlayCircle, Send, LogOut, History, Mail, Users,
   BookOpen, Download, Lock, CheckCheck, BellRing, HelpCircle,
   Image as ImageIcon, Megaphone, Eye, Pencil, Paperclip, Link2, Clock,
-  CalendarClock, ClipboardEdit, ListTodo, Rows3, CalendarDays,
+  CalendarClock, ClipboardEdit,
 } from "lucide-react";
 import { C, R, SH, FONT_SERIF } from "@/lib/theme";
 import BottomNav from "@/components/BottomNav";
@@ -1492,6 +1492,7 @@ export default function Dashboard() {
           )}
         </div>
       </div>
+      {view === "list" && (
       <div className="px-5 pt-4">
         <div className="relative inline-block">
           <button onClick={() => myAccounts.length > 0 && setShowAccountFilter((v) => !v)} className="flex items-center gap-1.5">
@@ -1521,19 +1522,7 @@ export default function Dashboard() {
           )}
         </div>
       </div>
-
-      {/* CHANGES.md #20: switcher de vistas — Lista / Cronograma / Calendario */}
-      <div className="px-5 pt-3">
-        <div style={{ background: C.subtle, borderRadius: R.pill }} className="flex gap-1 p-1 w-fit">
-          {[["list", "Lista", ListTodo], ["crono", "Cronograma", Rows3], ["calendar", "Calendario", CalendarDays]].map(([key, label, Icon]) => (
-            <button key={key} onClick={() => setView(key)}
-              style={view === key ? { background: C.panel, boxShadow: "0 1px 3px rgba(27,30,36,0.10)", color: C.ink, fontWeight: 700 } : { color: C.inkSoft, fontWeight: 600 }}
-              className="h-9 px-3.5 rounded-full text-[12.5px] whitespace-nowrap flex items-center gap-1.5">
-              <Icon size={14} /> {label}
-            </button>
-          ))}
-        </div>
-      </div>
+      )}
 
       {view === "crono" && (
         <CronoTimelineView profile={profile} tasks={myTasks} subtasks={subtasks} onOpenTask={(t) => setSelected(t)} />
@@ -1748,7 +1737,7 @@ export default function Dashboard() {
       </div>
       </>)}
 
-      <BottomNav active="pendientes" profile={profile} onEquipo={() => setShowTeam(true)} />
+      <BottomNav active="pendientes" profile={profile} onEquipo={() => setShowTeam(true)} view={view} onSelectView={setView} />
 
       {showNew && <NewTaskForm onClose={() => { setShowNew(false); setAssignChangesFor(null); }} onCreate={createTask} onCreatePopup={createPopup} profiles={assignableProfiles} profile={profile} isAdmin={isAdmin} tasks={tasks} subtasks={subtasks} initialData={assignChangesFor} accounts={myAccounts.length > 0 ? myAccounts : accounts} />}
       {popupQueue[0] && <PopupModal popup={popupQueue[0]} onClose={dismissPopup} tasks={tasks} subtasks={subtasks} profiles={profiles} onFinalizeTask={finalizeTask} />}

@@ -8,29 +8,40 @@ se hizo).
 
 ## Pendientes
 
-### 37. Tabulador: medir en automático cuánto tarda cada quien en avanzar y entregar un pendiente
-Para poder defender tiempos de entrega razonables con datos reales —
-no "a ojo" — en vez de ceder a que todo salga ya mismo: medir cuánto
-tiempo pasa entre que un pendiente arranca y cuando se entrega.
+### 37. Medir cuánto tiempo activo le toma a cada quien avanzar un pendiente (sin construir todavía el reporte/tabulador)
+_Regla definida el 2026-12-17 — ya no es "para pensar después", pero
+por ahora solo se define el mecanismo, no se construye el reporte en
+pantalla (eso se decide más adelante, cuando se quiera ver los datos)._
 
-Posible enfoque: guardar un timestamp cada vez que un pendiente (o
-subtarea) cambia de estado, y calcular con eso el tiempo "activo" que
-tomó (sin contar el tiempo en "Detenido") desde que arrancó hasta que
-se entregó. Se podría ver como un reporte en Perfil o en Equipo — por
-persona, promedio de entrega, y por categoría de pendiente.
+No es un tabulador que se vaya a mostrar ya — es solo la regla de cómo
+se mide el tiempo, para que cuando se decida construir el reporte, el
+dato ya se esté guardando desde ahora:
 
-Falta definir (cuando se programe):
-- ¿Se cuenta desde que se CREA el pendiente o desde que pasa a "En
-  progreso" (si son momentos distintos)?
-- ¿El tiempo en "Detenido" cuenta o se resta de la medición?
-- ¿Es visible solo para ti (tu propio ritmo) o también por persona
-  para la jefatura?
-- ¿Se guarda un registro de cada cambio de estado (tabla nueva tipo
-  `status_log`), o basta con un par de timestamps
-  (`started_at`/`delivered_at`) en el propio pendiente? Lo primero es
-  más completo pero agrega un registro (escritura) en cada cambio de
-  estado — vale la pena confirmar que no se sienta pesado antes de
-  construirlo.
+- Cuando el pendiente (o subtarea) pasa a **"En progreso"**, arranca a
+  contar tiempo activo.
+- Ese conteo se **detiene solo, automáticamente, a las 6:30pm** (fin
+  del horario laboral) — sin importar que el estado se haya quedado en
+  "En progreso" toda la noche, esa parte no cuenta.
+- Se **reanuda cuando alguien vuelve a poner "En progreso"** — así sea
+  esa misma noche (si deciden seguirle después de las 6:30pm, ese
+  tramo sí cuenta como tiempo activo) o al día siguiente.
+- Si el estado pasa a "Detenido", "No iniciado", "Entregado" o
+  "Finalizado", el conteo se detiene igual (no sigue corriendo fuera
+  de "En progreso").
+
+En otras palabras: el tiempo activo es la suma de todos los tramos en
+los que el estado estuvo en "En progreso", cada tramo cortado como
+máximo a las 6:30pm del día en que empezó, y el siguiente tramo arranca
+hasta que alguien vuelva a poner "En progreso" a propósito.
+
+Falta definir (cuando se decida construir el reporte en sí):
+- ¿Dónde se guarda? Lo más simple es una tabla `status_log` (timestamp
+  + estado nuevo, por pendiente/subtarea) de la que se puede calcular
+  todo esto después, en vez de ir sumando en tiempo real.
+- ¿El reporte es visible solo para ti (tu propio ritmo) o también por
+  persona para la jefatura?
+- ¿Se ve en Perfil, en Equipo, o en ninguno de los dos todavía — solo
+  se guarda el dato por ahora?
 
 ## Historial (aplicadas)
 

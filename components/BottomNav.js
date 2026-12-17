@@ -1,7 +1,13 @@
 "use client";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { ClipboardList, BookOpen, Sparkles, Users, User, ChevronRight, HelpCircle } from "lucide-react";
+import { ClipboardList, BookOpen, Sparkles, Users, User, ChevronRight, HelpCircle, ListTodo, Rows3, CalendarDays } from "lucide-react";
 import { C, R, SH } from "@/lib/theme";
+
+// CHANGES.md #20/#21: las 3 vistas de Pendientes (Lista/Cronograma/
+// Calendario) se eligen desde aquí — clic en "Dashboard" (ya estando ahí)
+// abre este menú en vez de navegar, como en el mockup original.
+const VIEW_OPTIONS = [["list", "Vista en Lista", ListTodo], ["crono", "Vista en Cronograma", Rows3], ["calendar", "Vista en Calendario", CalendarDays]];
 
 // Navegación compartida: barra inferior en móvil, barra lateral en escritorio
 // (md+). `active` es una de "pendientes" | "biblioteca" | "comunidad" | "equipo" | "perfil".
@@ -9,9 +15,12 @@ import { C, R, SH } from "@/lib/theme";
 // identidad del sidebar de escritorio. `onEquipo`, si se pasa (solo lo hace
 // el propio dashboard), abre el panel de Equipo ahí mismo en vez de navegar
 // — Equipo no tiene ruta propia todavía, vive como panel del dashboard.
-export default function BottomNav({ active, profile, onEquipo }) {
+// `view`/`onSelectView`, si se pasan (solo lo hace el propio dashboard),
+// habilitan el menú de vistas en el item "Dashboard".
+export default function BottomNav({ active, profile, onEquipo, view, onSelectView }) {
   const router = useRouter();
   const isAdmin = profile?.role === "admin";
+  const [showViewMenu, setShowViewMenu] = useState(false);
   const items = [
     { key: "pendientes", label: "Dashboard", icon: ClipboardList, href: "/dashboard" },
     { key: "biblioteca", label: "Biblioteca", icon: BookOpen, href: "/biblioteca" },
@@ -24,7 +33,23 @@ export default function BottomNav({ active, profile, onEquipo }) {
     { key: "perfil", label: "Perfil", icon: User, href: "/perfil" },
   ];
   const initial = (profile?.name || "?").trim().charAt(0).toUpperCase();
-  const go = (item) => { if (item.key === "equipo" && onEquipo) onEquipo(); else router.push(item.href); };
+  const go = (item) => {
+    if (item.key === "equipo" && onEquipo) return onEquipo();
+    if (item.key === "pendientes" && onSelectView) return setShowViewMenu((v) => !v);
+    router.push(item.href);
+  };
+
+  const ViewMenu = ({ className }) => (
+    <div style={{ background: C.panel, borderRadius: R.lg, boxShadow: SH.card }} className={`${className} z-40 min-w-[200px] py-1.5`}>
+      {VIEW_OPTIONS.map(([key, label, Icon]) => (
+        <button key={key} onClick={() => { onSelectView(key); setShowViewMenu(false); }}
+          style={{ color: view === key ? C.signal : C.ink }}
+          className="w-full text-left px-3.5 py-2.5 text-sm font-semibold flex items-center gap-2.5">
+          <Icon size={16} style={{ color: view === key ? C.signal : C.inkSoft }} /> {label}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <>
@@ -37,15 +62,22 @@ export default function BottomNav({ active, profile, onEquipo }) {
           const { key, label, icon: Icon } = item;
           const isActive = key === active;
           return (
-            <button
-              key={key}
-              onClick={() => go(item)}
-              className="flex-1 flex flex-col items-center gap-1.5"
-              style={{ color: isActive ? C.ink : C.gray }}
-            >
-              <Icon size={22} strokeWidth={isActive ? 1.9 : 1.75} />
-              <span style={{ fontSize: 10.5, fontWeight: isActive ? 700 : 500 }}>{label}</span>
-            </button>
+            <div key={key} className="relative flex-1 flex flex-col items-center">
+              <button
+                onClick={() => go(item)}
+                className="w-full flex flex-col items-center gap-1.5"
+                style={{ color: isActive ? C.ink : C.gray }}
+              >
+                <Icon size={22} strokeWidth={isActive ? 1.9 : 1.75} />
+                <span style={{ fontSize: 10.5, fontWeight: isActive ? 700 : 500 }}>{label}</span>
+              </button>
+              {key === "pendientes" && showViewMenu && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setShowViewMenu(false)} />
+                  <ViewMenu className="absolute bottom-full mb-2 left-0" />
+                </>
+              )}
+            </div>
           );
         })}
       </div>
@@ -65,14 +97,21 @@ export default function BottomNav({ active, profile, onEquipo }) {
             const { key, label, icon: Icon } = item;
             const isActive = key === active;
             return (
-              <button
-                key={key}
-                onClick={() => go(item)}
-                style={{ height: 44, borderRadius: 12, background: isActive ? C.subtle : "transparent", color: isActive ? C.ink : "#6F747E", fontWeight: isActive ? 600 : 500 }}
-                className="flex items-center gap-[11px] px-3 text-[14.5px]"
-              >
-                <Icon size={20} strokeWidth={isActive ? 1.9 : 1.75} /> {label}
-              </button>
+              <div key={key} className="relative">
+                <button
+                  onClick={() => go(item)}
+                  style={{ height: 44, borderRadius: 12, background: isActive ? C.subtle : "transparent", color: isActive ? C.ink : "#6F747E", fontWeight: isActive ? 600 : 500 }}
+                  className="w-full flex items-center gap-[11px] px-3 text-[14.5px]"
+                >
+                  <Icon size={20} strokeWidth={isActive ? 1.9 : 1.75} /> {label}
+                </button>
+                {key === "pendientes" && showViewMenu && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setShowViewMenu(false)} />
+                    <ViewMenu className="absolute left-full ml-2 top-0" />
+                  </>
+                )}
+              </div>
             );
           })}
         </div>
