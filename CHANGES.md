@@ -45,6 +45,33 @@ Falta definir (cuando se decida construir el reporte en sí):
 
 ## Historial (aplicadas)
 
+### [x] 39. Comunidad: fotos de perfil, likes, comentarios, borrar tus posts + Cronograma solo asignados
+_Aplicada 2026-12-18._
+
+a. **Foto de perfil**: en Perfil, clic en tu círculo de avatar (o en el
+   ícono de cámara) para subir/reemplazar tu foto (bucket `avatars`,
+   máx. 5MB, JPG/PNG/WEBP/GIF). Se guarda en `profiles.avatar_path`.
+b. **Comunidad muestra tu username**: si configuraste "Usuario" en
+   Perfil, los posts y comentarios lo muestran en vez de tu nombre real
+   (si no, cae a tu nombre). El círculo de cada post ahora es tu foto de
+   perfil (o tu inicial si no subiste una) — ya no el ícono del tipo de
+   contenido; el tipo (Aviso/Foto/Video/Idea) se quedó como texto junto
+   a la fecha.
+c. **Clic en el avatar o el nombre de quien publicó** (en un post o en
+   un comentario) abre un modal centrado con su foto grande, su
+   username y, entre paréntesis, su nombre real (si son distintos).
+d. **Borrar tus propios posts**: ya hay botón de bote de basura en cada
+   post, visible para el dueño o para admin/gerente (la base de datos
+   ya lo permitía, solo faltaba el botón).
+e. **Likes**: botón de corazón + contador en cada post (tabla
+   `community_post_likes`).
+f. **Comentarios**: cada post tiene su sección de comentarios (ver,
+   escribir, borrar) — tabla `community_post_comments`. Se puede borrar
+   un comentario propio, o cualquiera si eres admin/gerente.
+g. **Cronograma**: corregido para que solo muestre pendientes que te
+   asignaron a ti, no los que tú solicitaste (ya estaba documentado así
+   en el punto #20, pero el código seguía mandando ambos).
+
 ### [x] 17. Sistema de widgets (Pomodoro, calendario y más) que viven en Comunidad y se agregan a tu Perfil
 Pomodoro (25/5, 4 ciclos, beep al terminar) y "Pendientes en calendario"
 (mes chico, con los pendientes reales de quien lo ve) como widgets en

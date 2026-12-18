@@ -1382,6 +1382,8 @@ export default function Dashboard() {
   // pendientes" — los que solicité o me asignaron — sin importar qué pestaña
   // esté activa.
   const myTasks = tasks.filter((t) => isRequesterOf(t, effectiveId) || isAssignedTo(t, effectiveId));
+  // CHANGES.md #20: Cronograma es solo lo que te asignaron, no lo que tú pediste.
+  const myAssignedTasks = tasks.filter((t) => isAssignedTo(t, effectiveId));
   // CHANGES.md #27: categorías disponibles para el modal de "Descargar
   // Pendientes" — sobre todo mi universo (solicité o me asignaron), no solo
   // la pestaña activa, para no esconder opciones del PDF.
@@ -1525,7 +1527,7 @@ export default function Dashboard() {
       )}
 
       {view === "crono" && (
-        <CronoTimelineView profile={profile} tasks={myTasks} subtasks={subtasks} onOpenTask={(t) => setSelected(t)} />
+        <CronoTimelineView profile={profile} tasks={myAssignedTasks} subtasks={subtasks} onOpenTask={(t) => setSelected(t)} />
       )}
       {view === "calendar" && (
         <CalendarioView tasks={myTasks} accounts={myAccounts.length > 0 ? myAccounts : accounts} onOpenTask={(t) => setSelected(t)} />

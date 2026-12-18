@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
-import { ChevronRight, Eye, EyeOff, LogOut, Download } from "lucide-react";
+import { ChevronRight, Eye, EyeOff, LogOut, Download, Camera } from "lucide-react";
 import { C, R, SH, FONT_SERIF } from "@/lib/theme";
 import BottomNav from "@/components/BottomNav";
 import LoadingScreen from "@/components/LoadingScreen";
@@ -13,6 +13,12 @@ import PomodoroWidget from "@/components/PomodoroWidget";
 import MiniCalendarWidget from "@/components/MiniCalendarWidget";
 import { usePresence } from "@/lib/presence";
 import { downloadActivityPdf } from "@/lib/logPdf";
+
+function avatarUrl(path) {
+  if (!path) return null;
+  const { data } = supabase.storage.from("avatars").getPublicUrl(path);
+  return data?.publicUrl || null;
+}
 
 function activityMsg(n) {
   if (!n) return "Aún no finalizas pendientes hoy.";
@@ -38,6 +44,7 @@ export default function PerfilPage() {
   const [view, setView] = useState("finalizados"); // "finalizados" | "entregados" — el rectángulo de arriba alterna entre ambos
   const [delivered, setDelivered] = useState([]); // entregados en los últimos 7 días: { title, at }
   const [myWidgets, setMyWidgets] = useState([]); // CHANGES.md #17: widgets de Comunidad agregados aquí
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -135,6 +142,32 @@ export default function PerfilPage() {
   const cancelEdit = () => { setEditing(null); setError(""); };
   const logout = async () => { await supabase.auth.signOut(); router.replace("/login"); };
 
+  const uploadAvatar = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type)) {
+      setError("Formato no soportado. Usa JPG, PNG, WEBP o GIF.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError("La foto pesa más de 5 MB.");
+      return;
+    }
+    setUploadingAvatar(true);
+    const ext = file.name.split(".").pop() || "jpg";
+    const path = `${profile.id}/avatar-${Date.now()}.${ext}`;
+    const { error: upErr } = await supabase.storage.from("avatars").upload(path, file, { cacheControl: "3600", upsert: false });
+    if (upErr) { setError(`No se pudo subir la foto (${upErr.message}).`); setUploadingAvatar(false); return; }
+    const oldPath = profile.avatar_path;
+    const { error: updErr } = await supabase.from("profiles").update({ avatar_path: path }).eq("id", profile.id);
+    if (updErr) { setError(`No se pudo guardar la foto (${updErr.message}).`); setUploadingAvatar(false); return; }
+    if (oldPath) await supabase.storage.from("avatars").remove([oldPath]);
+    setProfile((p) => ({ ...p, avatar_path: path }));
+    setInfo("Foto de perfil actualizada.");
+    setUploadingAvatar(false);
+  };
+
   if (!ready || !profile) {
     return <LoadingScreen />;
   }
@@ -181,10 +214,21 @@ export default function PerfilPage() {
 
       <div className="max-w-lg mx-auto md:pt-10">
         <div className="flex flex-col items-center gap-3 px-5 pt-6 text-center">
-          <div
-            style={{ width: 104, height: 104, borderRadius: R.pill, background: C.ink, color: C.paper, fontFamily: FONT_SERIF, fontSize: 40, fontWeight: 500, boxShadow: SH.float }}
-            className="flex items-center justify-center flex-shrink-0"
-          >{initial}</div>
+          <label className="relative flex-shrink-0 cursor-pointer" title="Cambiar foto de perfil">
+            {avatarUrl(profile.avatar_path) ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={avatarUrl(profile.avatar_path)} alt="" style={{ width: 104, height: 104, borderRadius: R.pill, boxShadow: SH.float, objectFit: "cover" }} />
+            ) : (
+              <div
+                style={{ width: 104, height: 104, borderRadius: R.pill, background: C.ink, color: C.paper, fontFamily: FONT_SERIF, fontSize: 40, fontWeight: 500, boxShadow: SH.float }}
+                className="flex items-center justify-center"
+              >{initial}</div>
+            )}
+            <span style={{ background: C.ink, color: C.paper, boxShadow: SH.float }} className="absolute bottom-0 right-0 w-8 h-8 rounded-full flex items-center justify-center">
+              <Camera size={14} />
+            </span>
+            <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={uploadAvatar} disabled={uploadingAvatar} className="hidden" />
+          </label>
           <div className="flex flex-col gap-1 min-w-0">
             <div style={{ fontFamily: FONT_SERIF, fontSize: 24, fontWeight: 500, lineHeight: 1.1 }} className="truncate">{profile.username || profile.name}</div>
             <div style={{ fontSize: 13, color: C.inkSoft }} className="truncate">{profile.email}</div>
