@@ -271,15 +271,36 @@ export default function ComunidadPage() {
 
 function ProfileModal({ authorId, fallbackName, profiles, onClose }) {
   const author = profiles.find((p) => p.id === authorId);
-  const name = displayNameOf(author, fallbackName);
-  const showRealName = author?.username && author?.name && author.username !== author.name;
+  const username = author?.username;
+  const realName = author?.name || fallbackName;
+  const topLine = username ? `@${username}` : (realName || "—");
+  const showRealNameLine = !!username && !!realName;
+  const photoUrl = avatarUrl(author?.avatar_path);
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" style={{ background: "rgba(27,30,36,0.6)" }} onClick={onClose}>
-      <div style={{ background: C.panel, borderRadius: R.xxl }} className="w-full max-w-xs p-7 flex flex-col items-center text-center" onClick={(e) => e.stopPropagation()}>
-        <Avatar path={author?.avatar_path} name={name} size={96} />
-        <div style={{ fontFamily: FONT_SERIF, fontSize: 22, color: C.ink }} className="mt-4">{name}</div>
-        {showRealName && <div className="text-[13px] mt-0.5" style={{ color: C.inkSoft }}>({author.name})</div>}
-        <button onClick={onClose} style={{ background: C.subtle, color: C.inkMedium }} className="mt-5 h-10 px-5 rounded-full text-sm font-semibold">Cerrar</button>
+      <div style={{ background: C.panel, borderRadius: R.xxl, boxShadow: SH.float }} className="w-full max-w-xs overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <div className="relative" style={{ height: 340, background: C.subtle }}>
+          {photoUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={photoUrl} alt="" className="w-full h-full object-cover" />
+          ) : (
+            <div style={{ background: C.ink, color: C.paper, fontFamily: FONT_SERIF, fontSize: 84, fontWeight: 500 }} className="w-full h-full flex items-center justify-center">
+              {(topLine.replace("@", "") || "?").charAt(0).toUpperCase()}
+            </div>
+          )}
+          <button onClick={onClose} style={{ background: "rgba(255,255,255,0.85)", color: C.ink }} className="absolute top-3 right-3 w-8 h-8 rounded-full flex items-center justify-center">
+            <X size={16} />
+          </button>
+        </div>
+        <div className="p-4 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[15px] font-bold truncate" style={{ color: C.ink }}>{topLine}</div>
+            {showRealNameLine && <div className="text-[12.5px] truncate" style={{ color: C.inkSoft }}>{realName}</div>}
+          </div>
+          {author?.job_title && (
+            <span style={{ background: C.ink, color: C.paper }} className="text-[12px] font-semibold px-3.5 py-2.5 rounded-full flex-shrink-0 whitespace-nowrap">{author.job_title}</span>
+          )}
+        </div>
       </div>
     </div>
   );
